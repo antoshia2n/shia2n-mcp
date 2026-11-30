@@ -11,4 +11,4 @@
  * 版を上げるときは、この 1 行だけを書き換える。
  * 何を変えたかは index.ts の先頭の履歴に足す。
  */
-export const APP_VERSION = "1.153.0"; // 2026-11-30 TaskMaster の道具：メモ・サブタスクの直しと移動・題名は 30 字まで
+export const APP_VERSION = "1.153.1"; // 2026-11-30 TaskMaster の道具：sub_ops を JSON の文字でも受け取る

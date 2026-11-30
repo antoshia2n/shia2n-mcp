@@ -188,3 +188,19 @@ export function appendSubs(target: Item, items: Item[], newId: () => string): It
   });
   return [...cur, ...add];
 }
+
+/**
+ * 2026-11-30 午後（統括の依頼・台帳 #138）：sub_ops を JSON の文字でも受け取る（haAku の changes_json と同じ）。
+ * つなぎ直していないチャットや、配列を文字にして送る道具からは、配列が文字で届くため。
+ * 読めない・配列でない・51 件以上・中に物でないものがあれば止める（何も書かない）。中身の確かめは applySubOps が持つ
+ */
+export function parseSubOpsJson(input: unknown): { ok: true; ops: SubOp[] } | { ok: false; error: string } {
+  if (typeof input !== "string") return { ok: false, error: "sub_ops_json は JSON の文字で渡してください" };
+  if (new TextEncoder().encode(input).byteLength > 20000) return { ok: false, error: "sub_ops_json は 20KB 以内で渡してください" };
+  let v: unknown;
+  try { v = JSON.parse(input); } catch { return { ok: false, error: "sub_ops_json が JSON として読めません" }; }
+  if (!Array.isArray(v)) return { ok: false, error: "sub_ops_json は配列（[ ... ]）で渡してください" };
+  if (v.length > 50) return { ok: false, error: "sub_ops は 1 回に 50 件まで" };
+  if (v.some((o) => !o || typeof o !== "object" || Array.isArray(o))) return { ok: false, error: "sub_ops_json の中は {\"op\": ...} の形だけにしてください" };
+  return { ok: true, ops: v as SubOp[] };
+}
