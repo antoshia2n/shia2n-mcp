@@ -83,3 +83,108 @@ export function newSubs(input: unknown, newId: () => string): Item[] {
     .filter((s) => s.title)
     .map((s) => ({ id: newId(), title: s.title, done: false, ...(s.est ? { est: s.est } : {}) }));
 }
+
+// ─────────────────────────────────────────────
+// 2026-11-30 開発部（統括の依頼・台帳 #138・Naoki OK 12:34）：題名の上限とサブタスクの直し
+// ─────────────────────────────────────────────
+
+/** 題名の上限。全角も半角も 1 字と数える（Naoki OK「30字」） */
+export const TITLE_MAX = 30;
+export const titleLen = (s: string): number => [...s.trim()].length;
+/** 上限を超えていれば知らせる中身、超えていなければ null。何も書かずに返すための確かめ */
+export function titleTooLong(title: unknown): Record<string, unknown> | null {
+  if (typeof title !== "string") return null;
+  const n = titleLen(title);
+  if (n <= TITLE_MAX) return null;
+  return { error: "title too long", 字数: n, 上限: TITLE_MAX, note: `何も書いていません。題名を ${TITLE_MAX} 字以内に縮め、詳しいことは notes（メモ）に入れて呼び直してください` };
+}
+
+/** メモの頭（返す値に添える） */
+export const notesHead = (v: unknown): string => {
+  const s = typeof v === "string" ? v : "";
+  return s.length > 200 ? s.slice(0, 200) + "…" : s;
+};
+
+/** 今のメモに足す（間は改行 1 つ）。今のメモが空なら足す文だけ */
+export function appendNotes(cur: unknown, add: string): string {
+  const base = typeof cur === "string" ? cur.trimEnd() : "";
+  const a = add.trim();
+  if (!a) return base;
+  return base ? `${base}\n${a}` : a;
+}
+
+export type SubOp = { op: "add" | "rename" | "remove" | "move"; id?: string; title?: string; minutes?: number; to_task?: string };
+export type SubOpsResult =
+  | { ok: true; subtasks: Item[]; moving: { to: string; items: Item[] } | null }
+  | { ok: false; error: string; detail: string[] };
+
+/**
+ * サブタスクを足す・名前を変える・消す・別のタスクへ移す。
+ * id は list_tasks の with_subtasks の id（古い形で id が無いものは「#番号」）。番号は直す前の並びで数える。
+ * 1 つのサブタスクに 2 つの直しは当てない。移す先は 1 回に 1 つのタスクだけ（同じタスクへは移さない）。
+ * 決まらないものが 1 つでもあれば何も変えずに知らせる（一部だけ書かない）。移すものは済みの印・見積もり・メモをそのまま持っていく。
+ */
+export function applySubOps(t: Item, ops: SubOp[], newId: () => string): SubOpsResult {
+  const list = subList(t).map((s) => ({ ...s }));
+  const bad: string[] = [];
+  const touched = new Map<number, string>();
+  const renames = new Map<number, string>();
+  const gone = new Set<number>();
+  const moveIdx: number[] = [];
+  const adds: Item[] = [];
+  let to: string | null = null;
+  const find = (key: string): number => {
+    const num = /^#(\d+)$/.exec(key);
+    if (num) { const i = Number(num[1]) - 1; return i >= 0 && i < list.length ? i : -1; }
+    return list.findIndex((s) => s.id === key);
+  };
+  for (const o of ops) {
+    const op = o?.op;
+    if (op === "add") {
+      const title = String(o.title ?? "").trim();
+      if (!title) { bad.push("add に title が無い"); continue; }
+      const est = subEstOf(o.minutes);
+      adds.push({ id: newId(), title, done: false, ...(est ? { est } : {}) });
+      continue;
+    }
+    if (op !== "rename" && op !== "remove" && op !== "move") { bad.push(`op「${String(op)}」は使えない（add・rename・remove・move）`); continue; }
+    const key = String(o.id ?? "").trim();
+    if (!key) { bad.push(`${op} に id が無い`); continue; }
+    const idx = find(key);
+    if (idx < 0) { bad.push(`id「${key}」が見つからない`); continue; }
+    if (touched.has(idx)) { bad.push(`id「${key}」に ${touched.get(idx)} と ${op} の 2 つを当てている`); continue; }
+    touched.set(idx, op);
+    if (op === "rename") {
+      const title = String(o.title ?? "").trim();
+      if (!title) { bad.push(`rename「${key}」に title が無い`); continue; }
+      renames.set(idx, title);
+    } else if (op === "remove") {
+      gone.add(idx);
+    } else {
+      const dest = String(o.to_task ?? "").trim();
+      if (!dest) { bad.push(`move「${key}」に to_task が無い`); continue; }
+      if (dest === String(t.id ?? "")) { bad.push(`move「${key}」の to_task が同じタスク`); continue; }
+      if (to && to !== dest) { bad.push("移す先は 1 回に 1 つのタスクだけ"); continue; }
+      to = dest;
+      gone.add(idx);
+      moveIdx.push(idx);
+    }
+  }
+  if (bad.length) return { ok: false, error: "sub_ops not applied", detail: bad };
+  for (const [i, title] of renames) list[i].title = title;
+  const items = moveIdx.map((i) => list[i]);
+  const subtasks = [...list.filter((_, i) => !gone.has(i)), ...adds];
+  return { ok: true, subtasks, moving: to ? { to, items } : null };
+}
+
+/** 移す先の後ろに足す。先に同じ id があれば新しい id を振る */
+export function appendSubs(target: Item, items: Item[], newId: () => string): Item[] {
+  const cur = subList(target).map((s) => ({ ...s }));
+  const ids = new Set(cur.map((s) => s.id).filter(Boolean));
+  const add = items.map((s) => {
+    const id = typeof s.id === "string" && s.id && !ids.has(s.id) ? s.id : newId();
+    ids.add(id);
+    return { ...s, id };
+  });
+  return [...cur, ...add];
+}

@@ -12,7 +12,7 @@
  */
 
 import { Env } from "./index.js";
-import { subStats, subView, applySubEst, newSubs, subEstOf, type SubStats, type EstInput } from "./taskmaster-subs.js";
+import { subStats, subView, applySubEst, newSubs, subEstOf, applySubOps, appendSubs, appendNotes, notesHead, type SubStats, type EstInput, type SubOp } from "./taskmaster-subs.js";
 
 const FIREBASE_PROJECT_ID = "gen-lang-client-0371348401";
 const FIREBASE_DB_ID = "ai-studio-622b9a97-52df-425a-85c6-1a2670c54e0a";
@@ -138,7 +138,7 @@ export function toFVal(v: unknown): FVal {
 // Firestore ドキュメント取得
 // ─────────────────────────────────────────────
 
-export type FSDoc = { name: string; fields?: Record<string, FVal> };
+export type FSDoc = { name: string; fields?: Record<string, FVal>; updateTime?: string };
 
 export async function fsGet(token: string, path: string): Promise<FSDoc> {
   const res = await fetch(`${FIRESTORE_BASE}/${path}`, {
@@ -231,6 +231,28 @@ async function patchTask(token: string, uid: string, id: string, fields: Item): 
   const f: Record<string, FVal> = {};
   for (const [k, v] of Object.entries(fields)) f[k] = toFVal(v);
   await fsPatch(token, `users/${uid}/tm_tasks/${encodeURIComponent(id)}`, f, Object.keys(fields));
+}
+
+// 2026-11-30：読んだ時のままの文書にだけ、まとめて 1 回で書く（全部入るか、何も入らないか）。
+// サブタスクを別のタスクへ移すとき、元と先が片方だけ書かれて二重になる・消えるのを防ぐ。
+// 読んだあとに画面で直されていたら "conflict"（何も書いていない）
+async function commitTaskDocs(token: string, writes: { doc: FSDoc; fields: Item }[]): Promise<"ok" | "conflict"> {
+  const body = {
+    writes: writes.map(({ doc, fields }) => ({
+      update: { name: doc.name, fields: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, toFVal(v)])) },
+      updateMask: { fieldPaths: Object.keys(fields) },
+      currentDocument: doc.updateTime ? { updateTime: doc.updateTime } : { exists: true },
+    })),
+  };
+  const res = await fetch(`${FIRESTORE_BASE}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (res.ok) return "ok";
+  const err = await res.json().catch(() => ({})) as { error?: { status?: string; message?: string } };
+  if (["FAILED_PRECONDITION", "ABORTED", "NOT_FOUND"].includes(err.error?.status ?? "")) return "conflict";
+  throw new Error(`Firestore commit failed: ${res.status} ${err.error?.status ?? ""} ${err.error?.message ?? ""}`);
 }
 
 // v1.15.0：日本時間のいまの時刻（終わった時刻 completedAt に使う）
@@ -405,6 +427,8 @@ export type AddTaskInput = {
   links?: { title: string; url: string }[];
   /** サブタスク（[{title, minutes?}]・v1.81.0）。テンプレのチェックの後ろに足す。minutes は見積もり（分） */
   subtasks?: { title: string; minutes?: number }[];
+  /** メモ（画面のメモのタブ・欄 notes・2026-11-30） */
+  notes?: string;
   /** リマインド（v1.92.0・2026-11-13）：着手日の朝にメール／期限を過ぎたら毎朝メール。TaskMaster の画面の「リマインド」と同じ欄 */
   remindStart?: boolean;
   remindOverdue?: boolean;
@@ -596,20 +620,22 @@ export async function handleTaskmasterAddTask(req: Request, env: Env): Promise<R
   // v1.81.0：渡されたサブタスク（見積もり付き）を後ろに足す
   const extra = newSubs(body.subtasks, () => crypto.randomUUID().slice(0, 7));
   if (extra.length) newTask = { ...newTask, subtasks: [...(Array.isArray(newTask.subtasks) ? newTask.subtasks : []), ...extra] };
+  // 2026-11-30：メモ（画面のメモのタブと同じ欄 notes）
+  const notes = typeof body.notes === "string" ? body.notes.trim() : "";
 
   try {
     if (layout === "v2") {
       // 1 本の文書を足すだけ（ほかのタスクは読まない・書かない）
-      await patchTask(token, uid, newTask.id as string, newTaskDocFields(newTask));
+      await patchTask(token, uid, newTask.id as string, newTaskDocFields(newTask, notes));
     } else {
       const existingItems = expandValue(await fsGet(token, `users/${uid}/app_data/tasks`));
-      await fsPatch(token, `users/${uid}/app_data/tasks`, { value: toFVal([...existingItems, newTask]) }, ["value"]);
+      await fsPatch(token, `users/${uid}/app_data/tasks`, { value: toFVal([...existingItems, notes ? { ...newTask, notes } : newTask]) }, ["value"]);
     }
   } catch (e) {
     return Response.json({ error: "Firestore write failed", detail: String(e) }, { status: 500 });
   }
 
-  return Response.json({ ok: true, task: toTask(newTask), ...(subStats(newTask) ? { subtasks: subView(newTask) } : {}) }, { status: 201 });
+  return Response.json({ ok: true, task: toTask(newTask), ...(notes ? { notes: notesHead(notes) } : {}), ...(subStats(newTask) ? { subtasks: subView(newTask) } : {}) }, { status: 201 });
 }
 
 // ─────────────────────────────────────────────
@@ -630,6 +656,12 @@ type UpdateTaskInput = {
   repeat?: string;
   /** サブタスクの見積もり（v1.81.0）。subtask は id か名前、minutes は分（0 で消す） */
   subtask_est?: EstInput[];
+  /** メモを置き換える（2026-11-30） */
+  notes?: string;
+  /** メモの末尾に足す（2026-11-30・今のメモは残す） */
+  notes_add?: string;
+  /** サブタスクを足す・名前を変える・消す・別のタスクへ移す（2026-11-30） */
+  sub_ops?: SubOp[];
 };
 
 export async function handleTaskmasterUpdateTask(req: Request, env: Env): Promise<Response> {
@@ -648,6 +680,10 @@ export async function handleTaskmasterUpdateTask(req: Request, env: Env): Promis
   if (!body.task_id || typeof body.task_id !== "string") {
     return Response.json({ error: "task_id is required" }, { status: 400 });
   }
+  if (body.notes !== undefined && body.notes_add !== undefined) {
+    return Response.json({ error: "notes と notes_add は同時に渡せません", note: "何も書いていません" }, { status: 400 });
+  }
+  const hasOps = Array.isArray(body.sub_ops) && body.sub_ops.length > 0;
 
   let token: string;
   try { token = await getFirestoreToken(env); }
@@ -659,6 +695,7 @@ export async function handleTaskmasterUpdateTask(req: Request, env: Env): Promis
   try { layout = await readLayout(token, uid); }
   catch (e) { return Response.json({ error: "Firestore fetch failed", detail: String(e) }, { status: 500 }); }
   if (layout === "migrating") return Response.json(MIGRATING, { status: 503 });
+  if (hasOps && layout !== "v2") return Response.json({ error: "sub_ops は 1 本ずつの置き場（v2）でだけ使えます", note: "何も書いていません" }, { status: 400 });
 
   if (layout === "v2") {
     // 1 本の文書の、渡された欄だけを書く。状態を変えたときは画面と同じく完了の印と終わった日もそろえる
@@ -670,11 +707,31 @@ export async function handleTaskmasterUpdateTask(req: Request, env: Env): Promis
     for (const k of ["title", "status", "priority", "deadline", "archived", "projectId", "groupId", "repeat"] as const) {
       if (body[k] !== undefined) fields[k] = body[k];
     }
-    // v1.81.0：サブタスクの見積もり。決まらないものが 1 つでもあれば何も書かない
+    // 2026-11-30：メモ。notes は置き換え、notes_add は今のメモの末尾に足す
+    if (typeof body.notes === "string") fields.notes = body.notes.trim();
+    else if (typeof body.notes_add === "string") fields.notes = appendNotes(docToItem(current).notes, body.notes_add);
+    // 2026-11-30：サブタスクの直し（足す・名前・消す・移す）。決まらないものが 1 つでもあれば何も書かない
+    let moving: { to: string; items: Item[] } | null = null;
+    let targetDoc: FSDoc | null = null;
+    let targetSubs: Item[] | null = null;
+    if (hasOps) {
+      const r = applySubOps(docToItem(current), body.sub_ops!, () => crypto.randomUUID().slice(0, 7));
+      if (!r.ok) return Response.json({ error: r.error, detail: r.detail, subtasks: subView(docToItem(current)), note: "何も書いていません" }, { status: 400 });
+      fields.subtasks = r.subtasks;
+      moving = r.moving;
+      if (moving) {
+        try { targetDoc = await fsGetOrNull(token, `users/${uid}/tm_tasks/${encodeURIComponent(moving.to)}`); }
+        catch (e) { return Response.json({ error: "Firestore fetch failed", detail: String(e) }, { status: 500 }); }
+        if (!targetDoc) return Response.json({ error: "move の先のタスクが見つかりません", to_task: moving.to, note: "何も書いていません" }, { status: 404 });
+        targetSubs = appendSubs(docToItem(targetDoc), moving.items, () => crypto.randomUUID().slice(0, 7));
+      }
+    }
+    // v1.81.0：サブタスクの見積もり。決まらないものが 1 つでもあれば何も書かない（sub_ops のあとの並びに当てる）
     const hasEst = Array.isArray(body.subtask_est) && body.subtask_est.length > 0;
     if (hasEst) {
-      const r = applySubEst(docToItem(current), body.subtask_est!);
-      if (!r.ok) return Response.json({ error: r.error, detail: r.detail, subtasks: subView(docToItem(current)), note: "何も書いていません" }, { status: 400 });
+      const base = { ...docToItem(current), ...(fields.subtasks ? { subtasks: fields.subtasks } : {}) };
+      const r = applySubEst(base, body.subtask_est!);
+      if (!r.ok) return Response.json({ error: r.error, detail: r.detail, subtasks: subView(base), note: "何も書いていません" }, { status: 400 });
       fields.subtasks = r.subtasks;
     }
     if (body.status !== undefined) {
@@ -685,8 +742,17 @@ export async function handleTaskmasterUpdateTask(req: Request, env: Env): Promis
       if (body.status !== "done") fields.completedAt = "";
       else if (!(cur.completed === true && typeof cur.completedAt === "string" && cur.completedAt)) fields.completedAt = tokyoNowIso();
     }
-    try { await patchTask(token, uid, body.task_id, fields); }
-    catch (e) { return Response.json({ error: "Firestore write failed", detail: String(e) }, { status: 500 }); }
+    if (hasOps) {
+      // 元と先をまとめて 1 回で書く。読んだあとに画面で直されていたら何も書かずに返す
+      const writes = [{ doc: current, fields }, ...(targetDoc && targetSubs ? [{ doc: targetDoc, fields: { subtasks: targetSubs } as Item }] : [])];
+      let r: "ok" | "conflict";
+      try { r = await commitTaskDocs(token, writes); }
+      catch (e) { return Response.json({ error: "Firestore write failed", detail: String(e), note: "何も書いていません" }, { status: 500 }); }
+      if (r === "conflict") return Response.json({ error: "conflict", note: "読んだあとに TaskMaster の画面で直されたので、何も書いていません。もう一度呼んでください" }, { status: 409 });
+    } else {
+      try { await patchTask(token, uid, body.task_id, fields); }
+      catch (e) { return Response.json({ error: "Firestore write failed", detail: String(e) }, { status: 500 }); }
+    }
     // 2026-10-22：繰り返しタスクを済みにしたら次の回を作る（TaskMaster の画面で済みにしたときと同じ）。もう済みだったものは作らない
     const curItem = docToItem(current);
     let nextTask: Item | null = null;
@@ -702,7 +768,14 @@ export async function handleTaskmasterUpdateTask(req: Request, env: Env): Promis
         catch (e) { return Response.json({ error: "next repeat write failed", detail: String(e) }, { status: 500 }); }
       }
     }
-    return Response.json({ ok: true, task: toTask({ ...curItem, ...fields }), ...(hasEst ? { subtasks: subView({ ...curItem, ...fields }) } : {}), ...(nextTask ? { next: toTask(nextTask) } : {}) });
+    const after = { ...curItem, ...fields };
+    return Response.json({
+      ok: true, task: toTask(after),
+      ...(fields.notes !== undefined ? { notes: notesHead(fields.notes) } : {}),
+      ...(hasEst || hasOps ? { subtasks: subView(after) } : {}),
+      ...(targetDoc && targetSubs ? { moved_to: { task: toTask({ ...docToItem(targetDoc), subtasks: targetSubs }), subtasks: subView({ subtasks: targetSubs }) } } : {}),
+      ...(nextTask ? { next: toTask(nextTask) } : {}),
+    });
   }
 
   let tasksDoc: FSDoc;
@@ -728,6 +801,8 @@ export async function handleTaskmasterUpdateTask(req: Request, env: Env): Promis
   if (body.projectId !== undefined) updated.projectId = body.projectId;
   if (body.groupId   !== undefined) updated.groupId   = body.groupId;
   if (body.repeat    !== undefined) updated.repeat    = body.repeat;
+  if (typeof body.notes === "string") updated.notes = body.notes.trim();
+  else if (typeof body.notes_add === "string") updated.notes = appendNotes(updated.notes, body.notes_add);
   if (Array.isArray(body.subtask_est) && body.subtask_est.length) {
     const r = applySubEst(updated, body.subtask_est);
     if (!r.ok) return Response.json({ error: r.error, detail: r.detail, subtasks: subView(updated), note: "何も書いていません" }, { status: 400 });

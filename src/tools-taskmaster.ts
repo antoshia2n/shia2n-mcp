@@ -11,6 +11,12 @@ import {
 } from "./taskmaster.js";
 import { getFirestoreToken } from "./taskmaster.js";
 import { readAllTasks, summarizeTasks } from "./taskmaster-census.js";
+import { titleTooLong, TITLE_MAX } from "./taskmaster-subs.js";
+
+const tooLong = (title: unknown) => {
+  const e = titleTooLong(title);
+  return e ? { content: [{ type: "text" as const, text: JSON.stringify(e) }] } : null;
+};
 
 /**
  * TaskMaster ツールを登録する。
@@ -63,9 +69,10 @@ export function registerTaskmasterTools(server: McpServer, env: Env): void {
 
   server.tool(
     "taskmaster__add_task",
-    "TaskMasterに新しいタスクを追加する。Firestoreのtasksドキュメントにタスクを書き込む。repeat で繰り返しタスク（毎週土曜の速報など）を 1 行で入れられる。足す前に taskmaster__list_templates を見て、系統が合うテンプレがあれば template_id を付ける（迷えば付けない）。付けると TaskMaster の画面の「テンプレで足す」と同じく、テンプレの重要度・まっさらのチェック・リンク・進め方が入る。subtasks で見積もり付きのサブタスクも足せる（v1.81.0）。戻り値は { ok: true, task: {id, title, status, priority, deadline, groupId, projectId, repeat?, templateId?, sub?}, subtasks? }。template_id が見つからなければ { error: 'template not found' } で、タスクは足さない。",
+    `TaskMasterに新しいタスクを追加する。Firestoreのtasksドキュメントにタスクを書き込む。repeat で繰り返しタスク（毎週土曜の速報など）を 1 行で入れられる。足す前に taskmaster__list_templates を見て、系統が合うテンプレがあれば template_id を付ける（迷えば付けない）。付けると TaskMaster の画面の「テンプレで足す」と同じく、テンプレの重要度・まっさらのチェック・リンク・進め方が入る。subtasks で見積もり付きのサブタスクも足せる（v1.81.0）。題名は ${TITLE_MAX} 字まで（全角も半角も 1 字）。超えたら書かずに { error: 'title too long', 字数, 上限 } を返すので、題名は何をするかだけに縮め、詳しいこと（背景・手順・誰から・いつの話）は notes（画面のメモのタブ）に入れる。戻り値は { ok: true, task: {id, title, status, priority, deadline, groupId, projectId, repeat?, templateId?, sub?}, notes?（頭 200 字）, subtasks? }。template_id が見つからなければ { error: 'template not found' } で、タスクは足さない。`,
     {
-      title: z.string().describe("タスクのタイトル（必須）"),
+      title: z.string().describe(`タスクのタイトル（必須・${TITLE_MAX} 字まで）。何をするかだけ。詳しいことは notes へ`),
+      notes: z.string().optional().describe("メモ（TaskMaster の画面のメモのタブに出る）。背景・手順・誰からの話・いつの話など、題名に入らない詳しいこと。省略でなし"),
       status: z.string().optional().describe("ステータス。例: \"todo\" / \"in_progress\" / \"done\"。省略時は \"todo\""),
       priority: z.string().optional().describe("優先度。例: \"high\" / \"medium\" / \"low\"。省略時は \"medium\""),
       deadline: z.string().nullable().optional().describe("期限日（ISO 8601 形式。例: \"2026-05-14\"）。省略・null 可"),
@@ -76,6 +83,8 @@ export function registerTaskmasterTools(server: McpServer, env: Env): void {
       subtasks: z.array(z.object({ title: z.string(), minutes: z.number().int().min(0).max(100000).optional().describe("見積もり時間（分）") })).max(50).optional().describe("サブタスク（チェック）。テンプレのチェックの後ろに足す。minutes を入れると見積もりになり、合計と進捗率が出る。省略でなし"),
     },
     async (args) => {
+      const stop = tooLong(args.title);
+      if (stop) return stop;
       const res = await handleTaskmasterAddTask(
         new Request("https://shia2n-mcp.internal/taskmaster/tasks", {
           method: "POST",
@@ -91,10 +100,12 @@ export function registerTaskmasterTools(server: McpServer, env: Env): void {
 
   server.tool(
     "taskmaster__update_task",
-    "TaskMasterのタスクを更新する。期限変更・ステータス変更・廃案（archived: true）に使う。指定したフィールドのみ上書きし、未指定フィールドは既存値を保持する。status を done にすると完了の印 completed・終わった日 doneAt・終わった時刻 completedAt（日本時間の ISO・v1.15.0）もそろえる（done 以外にすると空に戻す）。繰り返しタスクを done にすると、TaskMaster の画面と同じく次の回を作り next に返す（v1.32.0）。subtask_est でサブタスクの見積もり時間（分）を入れられる（v1.81.0・次の回にも持ち越す）。戻り値は { ok: true, task: {id, title, status, priority, deadline, groupId, projectId, repeat?, sub?}, subtasks?（subtask_est を渡したとき）, next? } または { error: 'task not found' }。",
+    `TaskMasterのタスクを更新する。期限変更・ステータス変更・廃案（archived: true）に使う。指定したフィールドのみ上書きし、未指定フィールドは既存値を保持する。status を done にすると完了の印 completed・終わった日 doneAt・終わった時刻 completedAt（日本時間の ISO・v1.15.0）もそろえる（done 以外にすると空に戻す）。繰り返しタスクを done にすると、TaskMaster の画面と同じく次の回を作り next に返す（v1.32.0）。subtask_est でサブタスクの見積もり時間（分）を入れられる（v1.81.0・次の回にも持ち越す）。notes でメモを置き換え、notes_add で今のメモの末尾に足す（Naoki が書いたメモを残したいときは notes_add）。sub_ops でサブタスクを足す（add）・名前を変える（rename）・消す（remove）・別のタスクへ移す（move・済みの印と見積もりとメモを持っていく・元と先を 1 回でまとめて書く）。サブタスクは id で指す（list_tasks の with_subtasks で見る）。決まらないものが 1 つでもあれば何も書かずに error と今のサブタスクの一覧を返す。画面で同時に直されていたら { error: 'conflict' } で何も書かないので、読み直して呼び直す。title を渡すときは ${TITLE_MAX} 字まで（超えたら書かずに { error: 'title too long' }）。title を渡さなければ今の題名が長くても数えない。戻り値は { ok: true, task: {id, title, status, priority, deadline, groupId, projectId, repeat?, sub?}, notes?（頭 200 字）, subtasks?（subtask_est か sub_ops を渡したとき）, moved_to?（move の先のタスクとサブタスク）, next? } または { error: 'task not found' }。`,
     {
       task_id: z.string().describe("更新対象のタスクID（必須。taskmaster__list_tasks の id フィールド）"),
-      title: z.string().optional().describe("新しいタスク名。省略時は変更なし"),
+      title: z.string().optional().describe(`新しいタスク名（${TITLE_MAX} 字まで）。省略時は変更なし`),
+      notes: z.string().optional().describe("メモを丸ごと置き換える（空文字で消す）。省略時は変更なし。notes_add と同時には渡さない"),
+      notes_add: z.string().optional().describe("今のメモの末尾に足す（改行 1 つで続ける・今のメモは残す）。省略時は変更なし"),
       status: z.string().optional().describe("新しいステータス。例: \"todo\" / \"in_progress\" / \"done\"。省略時は変更なし"),
       priority: z.string().optional().describe("新しい優先度。例: \"high\" / \"medium\" / \"low\"。省略時は変更なし"),
       deadline: z.string().nullable().optional().describe("新しい期限日（ISO 8601 形式。例: \"2026-05-14\"）。null で期限削除。省略時は変更なし"),
@@ -102,9 +113,17 @@ export function registerTaskmasterTools(server: McpServer, env: Env): void {
       projectId: z.string().nullable().optional().describe("紐付けるプロジェクトID。null でプロジェクト解除。省略時は変更なし"),
       groupId: z.string().nullable().optional().describe("紐付けるグループID。null でグループ解除。省略時は変更なし"),
       repeat: z.enum(["", "daily", "weekday", "weekly", "monthly"]).optional().describe("繰り返し（daily／weekday／weekly／monthly）。空の文字列で解除。省略時は変更なし"),
+      sub_ops: z.array(z.object({
+        op: z.enum(["add", "rename", "remove", "move"]).describe("add＝足す（title と minutes）／rename＝名前を変える（id と title）／remove＝消す（id）／move＝別のタスクへ移す（id と to_task）"),
+        id: z.string().optional().describe("直すサブタスクの id（list_tasks の with_subtasks の id）。add では使わない"),
+        title: z.string().optional().describe("add と rename の名前"),
+        minutes: z.number().int().min(0).max(100000).optional().describe("add の見積もり（分）"),
+        to_task: z.string().optional().describe("move の先のタスク id（1 回に 1 つのタスクだけ）"),
+      })).max(50).optional().describe("サブタスクの直し。上から順ではなく、直す前の並びで id を探す。1 つのサブタスクに 2 つの直しは当てない。subtask_est はこの直しのあとの並びに当たる。省略時は変更なし"),
       subtask_est: z.array(z.object({ subtask: z.string().describe("サブタスクの id（list_tasks の with_subtasks で見る）か名前"), minutes: z.number().int().min(0).max(100000).describe("見積もり（分）。0 で消す") })).max(50).optional().describe("サブタスクの見積もり時間を入れる・変える。決まらないもの（見つからない・同じ名前が 2 つ）が 1 つでもあれば何も書かずに error と今のサブタスクの一覧を返す。省略時は変更なし"),
     },
     async (args) => {
+      if (args.title !== undefined) { const stop = tooLong(args.title); if (stop) return stop; }
       const res = await handleTaskmasterUpdateTask(
         new Request("https://shia2n-mcp.internal/taskmaster/tasks/update", {
           method: "POST",
