@@ -84,3 +84,14 @@ test("移す先：後ろに足す・同じ id があれば振り直す", () => {
   assert.deepEqual(out.map((s) => [s.id, s.title]), [["b", "先の b"], ["new1", "移した b"], ["x", "x"]]);
   assert.equal(out[1].done, true);
 });
+
+test("sub_ops を JSON の文字で受け取る（haAku の changes_json と同じ）：読めないもの・配列でないものは止める", async () => {
+  const { parseSubOpsJson } = await import("../src/taskmaster-subs.js");
+  const ok = parseSubOpsJson('[{"op":"remove","id":"0d7cc8a"},{"op":"move","id":"2f06781","to_task":"B"}]');
+  assert.ok(ok.ok);
+  if (ok.ok) assert.deepEqual(ok.ops, [{ op: "remove", id: "0d7cc8a" }, { op: "move", id: "2f06781", to_task: "B" }]);
+  for (const bad of ["[{op:remove}]", '{"op":"remove"}', "[1]", "[[]]", "null", JSON.stringify(Array.from({ length: 51 }, () => ({ op: "add", title: "x" })))]) {
+    assert.equal(parseSubOpsJson(bad).ok, false, bad.slice(0, 20));
+  }
+  assert.equal(parseSubOpsJson(["配列"]).ok, false);
+});

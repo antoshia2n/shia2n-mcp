@@ -11,7 +11,7 @@ import {
 } from "./taskmaster.js";
 import { getFirestoreToken } from "./taskmaster.js";
 import { readAllTasks, summarizeTasks } from "./taskmaster-census.js";
-import { titleTooLong, TITLE_MAX } from "./taskmaster-subs.js";
+import { titleTooLong, TITLE_MAX, parseSubOpsJson } from "./taskmaster-subs.js";
 
 const tooLong = (title: unknown) => {
   const e = titleTooLong(title);
@@ -100,7 +100,7 @@ export function registerTaskmasterTools(server: McpServer, env: Env): void {
 
   server.tool(
     "taskmaster__update_task",
-    `TaskMasterのタスクを更新する。期限変更・ステータス変更・廃案（archived: true）に使う。指定したフィールドのみ上書きし、未指定フィールドは既存値を保持する。status を done にすると完了の印 completed・終わった日 doneAt・終わった時刻 completedAt（日本時間の ISO・v1.15.0）もそろえる（done 以外にすると空に戻す）。繰り返しタスクを done にすると、TaskMaster の画面と同じく次の回を作り next に返す（v1.32.0）。subtask_est でサブタスクの見積もり時間（分）を入れられる（v1.81.0・次の回にも持ち越す）。notes でメモを置き換え、notes_add で今のメモの末尾に足す（Naoki が書いたメモを残したいときは notes_add）。sub_ops でサブタスクを足す（add）・名前を変える（rename）・消す（remove）・別のタスクへ移す（move・済みの印と見積もりとメモを持っていく・元と先を 1 回でまとめて書く）。サブタスクは id で指す（list_tasks の with_subtasks で見る）。決まらないものが 1 つでもあれば何も書かずに error と今のサブタスクの一覧を返す。画面で同時に直されていたら { error: 'conflict' } で何も書かないので、読み直して呼び直す。title を渡すときは ${TITLE_MAX} 字まで（超えたら書かずに { error: 'title too long' }）。title を渡さなければ今の題名が長くても数えない。戻り値は { ok: true, task: {id, title, status, priority, deadline, groupId, projectId, repeat?, sub?}, notes?（頭 200 字）, subtasks?（subtask_est か sub_ops を渡したとき）, moved_to?（move の先のタスクとサブタスク）, next? } または { error: 'task not found' }。`,
+    `TaskMasterのタスクを更新する。期限変更・ステータス変更・廃案（archived: true）に使う。指定したフィールドのみ上書きし、未指定フィールドは既存値を保持する。status を done にすると完了の印 completed・終わった日 doneAt・終わった時刻 completedAt（日本時間の ISO・v1.15.0）もそろえる（done 以外にすると空に戻す）。繰り返しタスクを done にすると、TaskMaster の画面と同じく次の回を作り next に返す（v1.32.0）。subtask_est でサブタスクの見積もり時間（分）を入れられる（v1.81.0・次の回にも持ち越す）。notes でメモを置き換え、notes_add で今のメモの末尾に足す（Naoki が書いたメモを残したいときは notes_add）。sub_ops でサブタスクを足す（add）・名前を変える（rename）・消す（remove）・別のタスクへ移す（move・済みの印と見積もりとメモを持っていく・元と先を 1 回でまとめて書く）。サブタスクは id で指す（list_tasks の with_subtasks で見る）。sub_ops は配列のほか、JSON の文字（sub_ops_json か sub_ops に文字で）でも受け取る。決まらないものが 1 つでもあれば何も書かずに error と今のサブタスクの一覧を返す。画面で同時に直されていたら { error: 'conflict' } で何も書かないので、読み直して呼び直す。title を渡すときは ${TITLE_MAX} 字まで（超えたら書かずに { error: 'title too long' }）。title を渡さなければ今の題名が長くても数えない。戻り値は { ok: true, task: {id, title, status, priority, deadline, groupId, projectId, repeat?, sub?}, notes?（頭 200 字）, subtasks?（subtask_est か sub_ops を渡したとき）, moved_to?（move の先のタスクとサブタスク）, next? } または { error: 'task not found' }。`,
     {
       task_id: z.string().describe("更新対象のタスクID（必須。taskmaster__list_tasks の id フィールド）"),
       title: z.string().optional().describe(`新しいタスク名（${TITLE_MAX} 字まで）。省略時は変更なし`),
@@ -113,22 +113,34 @@ export function registerTaskmasterTools(server: McpServer, env: Env): void {
       projectId: z.string().nullable().optional().describe("紐付けるプロジェクトID。null でプロジェクト解除。省略時は変更なし"),
       groupId: z.string().nullable().optional().describe("紐付けるグループID。null でグループ解除。省略時は変更なし"),
       repeat: z.enum(["", "daily", "weekday", "weekly", "monthly"]).optional().describe("繰り返し（daily／weekday／weekly／monthly）。空の文字列で解除。省略時は変更なし"),
-      sub_ops: z.array(z.object({
+      sub_ops: z.union([z.array(z.object({
         op: z.enum(["add", "rename", "remove", "move"]).describe("add＝足す（title と minutes）／rename＝名前を変える（id と title）／remove＝消す（id）／move＝別のタスクへ移す（id と to_task）"),
         id: z.string().optional().describe("直すサブタスクの id（list_tasks の with_subtasks の id）。add では使わない"),
         title: z.string().optional().describe("add と rename の名前"),
         minutes: z.number().int().min(0).max(100000).optional().describe("add の見積もり（分）"),
         to_task: z.string().optional().describe("move の先のタスク id（1 回に 1 つのタスクだけ）"),
-      })).max(50).optional().describe("サブタスクの直し。上から順ではなく、直す前の並びで id を探す。1 つのサブタスクに 2 つの直しは当てない。subtask_est はこの直しのあとの並びに当たる。省略時は変更なし"),
+      })).max(50), z.string().max(20000)]).optional().describe("サブタスクの直し（配列。JSON の文字で渡してもよい）。直す前の並びで id を探す。1 つのサブタスクに 2 つの直しは当てない。subtask_est はこの直しのあとの並びに当たる。省略時は変更なし"),
+      sub_ops_json: z.string().max(20000).optional().describe('sub_ops を JSON の文字で渡す（例 \'[{"op":"remove","id":"…"},{"op":"move","id":"…","to_task":"…"}]\'）。配列を渡せない道具・つなぎ直していないチャットから使う。sub_ops と同時には渡さない'),
       subtask_est: z.array(z.object({ subtask: z.string().describe("サブタスクの id（list_tasks の with_subtasks で見る）か名前"), minutes: z.number().int().min(0).max(100000).describe("見積もり（分）。0 で消す") })).max(50).optional().describe("サブタスクの見積もり時間を入れる・変える。決まらないもの（見つからない・同じ名前が 2 つ）が 1 つでもあれば何も書かずに error と今のサブタスクの一覧を返す。省略時は変更なし"),
     },
     async (args) => {
       if (args.title !== undefined) { const stop = tooLong(args.title); if (stop) return stop; }
+      // 2026-11-30 午後：sub_ops を JSON の文字でも受け取る（sub_ops_json か、sub_ops に文字で届いたとき）
+      const say = (o: object) => ({ content: [{ type: "text" as const, text: JSON.stringify(o) }] });
+      if (args.sub_ops !== undefined && args.sub_ops_json !== undefined) return say({ error: "sub_ops と sub_ops_json は同時に渡せません", note: "何も書いていません" });
+      const opsText = typeof args.sub_ops === "string" ? args.sub_ops : args.sub_ops_json;
+      const { sub_ops_json: _j, ...rest } = args;
+      let body: Record<string, unknown> = rest;
+      if (opsText !== undefined) {
+        const r = parseSubOpsJson(opsText);
+        if (!r.ok) return say({ error: r.error, note: "何も書いていません" });
+        body = { ...rest, sub_ops: r.ops };
+      }
       const res = await handleTaskmasterUpdateTask(
         new Request("https://shia2n-mcp.internal/taskmaster/tasks/update", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(args),
+          body: JSON.stringify(body),
         }),
         env
       );
