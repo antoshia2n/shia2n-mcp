@@ -553,6 +553,7 @@
  * v1.150.0（2026-11-23 開発部・Naoki OK 17:57）：TaskMaster の「先延ばし」に合わせた。taskmaster__list_tasks が先延ばしの回数（postponed）と直近 10 回の履歴（postpones）を返す。繰り返しの次の回は、先延ばしする前の日付（repeatFrom）から数え、ずらした日より後にする（画面の nextRepeatDates と同じ）。次の回に先延ばしの記録を持ち越さない。
  * v1.149.0（2026-11-23 開発部・Naoki OK 17:04）：マネージャーくんの 15・45 分ごとの TaskMaster の写し（syncFromTaskmaster）を、結んだタスクだけ id で読む形に。それまでは毎回未完了のタスクを全部（193 件）読み、1 日約 9,300 回。同じ日の 16 時台に Firestore の無料枠（1 日 5 万回の読み）を使い切り、ログインと TaskMaster が止まった。
  * v1.152.0（2026-11-27 開発部・ブレインくん AI の候補 2便目・Naoki OK 12:57）：brain__suggest（Claude がノートを読んで出したキーワード・パターン・タスクの候補をブレインくんの「AI の候補」br_ai に入れる。ノートは作らない。候補箱に同じ種類・同じ題がある（捨てたものも含む）・同じ題のノートがあるものは入れない）と brain__send_tasks（Naoki が画面で「TaskMaster へ入れる」を押したタスクを TaskMaster へ送り、送った印 sent を付ける。元のノートへのリンクつき）を足した。11/21 の「AI の抜き出しはしない」は「候補を出すだけで、決めるのは Naoki」に置き換え。計算は src/brain-core.ts の planSuggestions、試験は test/brain-core.test.ts。表 br_ai は brain-kun の schema.sql（PR #9）。新しい鍵は 0 個。
+ * v1.154.0（2026-12-01 開発部・統括の依頼書「スライド制作の便①：思考整理くんで1枚の指定」12:19・作る前の 1 枚とデモ5に Naoki OK 13:30）：思考整理くんの枝の「1 枚の指定」（印 1 本＝1 枚・役割 7 つ・図の型 17＋構図の棚・AI の指示・素材 8 種・中心のトーン）を読む。mindmap__get_map に 1枚の指定（番号つき）とトーン、各行の下に「1枚の指定」。slides__put_plan は印があるとき枚数・並び・役割・図の型が印と合わなければ入れずに直すところを返し、印の素材の画像（お手本くん・思考整理くん・過去のスライド）を自動で素材へ。役割に 開始前の画面・目次・章の表紙・次回の告知、台本に fig（図の型）・sub（数字のグラフの比べ方）・bar（進み具合の帯）。slides__start は tone_id が無ければマップの中央のトーン。構図の棚（KV slide_layouts_v1）と slides__list_layouts・slides__save_layout。受け口 /slides/pick（思考整理くんの住所から・Naoki 本人の Firebase ログインのときだけ）：棚の一覧・素材の候補（お手本くん・思考整理くん・過去のスライド・コンテンツくんのポスト・マーケくんの実績〈載せてよい行だけ〉とメディア）・棚に見本で足す。スキル v2.7（1 枚の指定と図の型 17）。古い形（種類・参考・デザイン）は読むときに新しい形へ直す。中身は src/slide-spec.ts・src/slides-pick-http.ts・src/slides.ts、試験は test/slide-spec.test.ts。設定の追加 0 個。マーケくんの画像はまだ素材に入らない（マーケくん側に画像を渡す口が要る）。
  * v1.153.1（2026-11-30 午後 開発部・統括の依頼 台帳 #138）：taskmaster__update_task の sub_ops を JSON の文字でも受け取る（sub_ops_json か、sub_ops に文字で届いたとき・haAku の changes_json と同じ）。統括の確かめで、つなぎ直していないチャットから配列が文字で届き expected array, received string で止まったため。読めない・配列でない・51 件以上は何も書かずに返す。計算は src/taskmaster-subs.ts の parseSubOpsJson、試験は test/taskmaster-subops.test.ts。設定の追加 0 個。
  * v1.153.0（2026-11-30 開発部・統括の依頼 台帳 #138・Naoki「30字で OK」12:34）：TaskMaster の道具 3 点。① taskmaster__add_task と update_task に notes（画面のメモのタブと同じ欄 notes）。update_task は notes で置き換え・notes_add で末尾に足す（同時は止める）。② update_task に sub_ops（サブタスクを id で 足す add・名前 rename・消す remove・別のタスクへ移す move）。決まらないものが 1 つでもあれば何も書かない。番号（#n）は直す前の並びで数える。移すときは元と先を Firestore の commit 1 回で、読んだ時のままの文書（updateTime）にだけ書く（片方だけ書かれて二重・消えるのを防ぐ・画面で同時に直されていたら 409）。済みの印・見積もり・メモを持っていく。subtask_est は sub_ops のあとの並びに当たる。sub_ops は 1 本ずつの置き場（v2）だけ。③ 題名は 30 字まで（全角も半角も 1 字・前後の空白は数えない）。超えたら道具の側で書かずに title too long を返す。title を渡さない更新は数えない。道具を通らない足し方（LINE の取り込み・ブレインくん・マネージャーくん・マーケくん・X攻略くん・セミナー・HTTP の口）と、別のリポジトリの shia2n-mcp-core には当てていない（上限は src/tools-taskmaster.ts の 1 か所）。計算は src/taskmaster-subs.ts（applySubOps・appendSubs・titleTooLong・appendNotes）、試験は test/taskmaster-subops.test.ts と test/taskmaster-update-ops.test.ts（偽の Firestore で本物の処理に通す）。設定の追加 0 個。
  * v1.151.2（2026-11-29 Naoki「パネルから作業を開くと同じチャットが2個開く」）：保存したタブと今のチャットに、同じ会話が別の住所の形（ChatGPT の /g/…/c/ID と /c/ID、Claude の ?artifact= の有無）で入っていて、2 本開いていた。開く前に会話ごとに 1 つにまとめる（画面の uniqUrls。ふつうのページは # の前までで比べる）。
@@ -725,6 +726,7 @@ import { registerInboxReviewTools } from "./tools-inbox-review.js";
 import { registerHaakuTools } from "./tools-haaku.js";
 import { handleHaakuHumanApproval } from "./haaku-human-approval.js";
 import { handleHaakuTaskLinks, TASK_LINKS_PATH } from "./haaku-task-link-http.js";
+import { handleSlidesPick, SLIDES_PICK_PATH } from "./slides-pick-http.js";
 import { handleXkoryakuTasks, XKORYAKU_TASKS_PATH } from "./xkoryaku-task-http.js";
 import { handleNotekoryakuMembers, NOTEKORYAKU_MEMBERS_PATH } from "./notekoryaku-members-http.js";
 import { handleAnkenSheet, ANKEN_SHEET_PATH } from "./anken-sheet-http.js";
@@ -1092,6 +1094,10 @@ export default {
     // v1.17.0：TaskMaster の画面からマイルストーンに結ぶ受け口（Firebase のログインで守る・TaskMaster の住所だけ）
     if (url.pathname === TASK_LINKS_PATH) {
       return handleHaakuTaskLinks(request, env);
+    }
+    // v1.154.0：思考整理くんの右の「スライド」の欄から、トーンと構図の棚・素材の候補を読む・棚に足す（Firebase のログインで守る・思考整理くんの住所だけ）
+    if (url.pathname === SLIDES_PICK_PATH) {
+      return handleSlidesPick(request, env);
     }
     // v1.50.0：X攻略くんの画面から TaskMaster へタスクを送る受け口（Firebase のログインで守る・X攻略くんの住所だけ）
     if (url.pathname === XKORYAKU_TASKS_PATH) {

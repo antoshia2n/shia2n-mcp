@@ -14,17 +14,21 @@ import type { Env } from "./index.js";
 import { imgUrlOf, type MNodes } from "./mindmap-core.js";
 import { readMapNodes } from "./tools-mindmap.js";
 import { seminarKeys } from "./seminar-tasks.js";
+import { normSpec, pinsOf, deckOf, checkPlanAgainstPins, FIG_GROUPS, GRAPH_SUB } from "./slide-spec.js";
 
 export const DECK_PREFIX = "slide_deck:";
 export const INDEX_KEY = "slide_decks_index_v1";
 export const IMG_PATH = "/slides/img/";
 const ORIGIN = "https://shia2n-mcp.gameister1.workers.dev";
 
-export const ROLES = ["表紙", "章", "本題", "図解", "実績", "まとめ"] as const;
+/** v1.154.0：役割を 1 枚の指定の 7 つにそろえた（開始前の画面・目次・章の表紙・次回の告知）。古い 章・図解・実績 も読めるよう残す（図解・実績は本題＋図の型として扱う） */
+export const ROLES = ["表紙", "開始前の画面", "目次", "章の表紙", "章", "本題", "図解", "実績", "まとめ", "次回の告知"] as const;
 export type Role = (typeof ROLES)[number];
 export type SlideState = "plan" | "drawn" | "redo" | "ok";
 export type Slide = {
   no: number; role: Role; title: string; body: string; visual: string;
+  /** v1.154.0：図の型（本題のとき・FIG_NAMES か構図の棚の名前）・数字のグラフの比べ方・章の表紙の進み具合の帯 */
+  fig?: string; sub?: string; bar?: boolean;
   node_ids: string[]; materials: { url: string; note?: string }[];
   image?: { file: string; url: string; v: number; at: string; text_check?: string };
   feedback?: string; state: SlideState;
@@ -53,11 +57,13 @@ export type Deck = {
 /** スライド制作スキル（GPT が毎回読む手順）。直すときはここだけ
  * v2（2026-11-14 v1.96.0）：GPT と Naoki が「オンラインビジネスの攻略手順」で 24・35 枚目を仕上げたやり方（Naoki「初めて90点以上」「これを求めた」）を、デッキをまたいで使える手順にした。
  * 見た目（色・字・絵の作り）はデッキの tone.rules、作り方（具体化・組み方・確かめ方・直し方）はここ、と分ける */
-export const SKILL = `【スライド制作スキル v2.6（シアニン式スライドデザイン）】
+/** v2.7：図の型 17 の説明は slide-spec.ts の FIG_GROUPS 1 か所から作る（思考整理くんの画面と同じ並び） */
+const FIG_SKILL = FIG_GROUPS.map(g => ` ${g.group}：` + g.figs.map(f => `${f.name}＝${f.how}${f.isNew ? "（過去の資料に見本が無い型。トーンの決まりから描く）" : ""}`).join("／")).join("\n");
+export const SKILL = `【スライド制作スキル v2.7（シアニン式スライドデザイン）】
 目的：思考整理くんのマップの内容を、受講者が「何を見て・どう考え・次に何をするか」までわかる、具体的でリッチな図解のスライドにする。中身を考えるのはシアニン、意図を補って図解に組み、描くのはあなた。
 ■ 進め方
 0. いつも最初に slides__get で台帳を読む。続きは台帳の status・各枚の state・next_to_draw から始める。会話の記憶や引き継ぎの資料より台帳を正とし、シアニンの最新の指示をいちばん上に置く
-1. 台本（status=plan）：mindmap__get_map でマップと、枝に付いた関連マップ・リンクを読む。1枚に持ち帰る結論は1つ。見出しは結論の形で短く（全角18字まで）。本文は主要メッセージ3行まで（補助のラベル・具体例・注釈は読みやすさを保てば足してよい）。役割は 表紙・章・本題・図解・実績・まとめ。素材（materials）とnode_idsは消さない。枝に貼った画像は、put_plan のときにその枚（node_ids の枝とその下の枝）の素材へ自動で入る（get_map の「画像」と各行の (画像 住所) でも見える）。枝の「スライドの指示」（種類・参考・デザイン）は台本と絵の指示に反映する。参考にスワイプくんの住所（id 入り）があれば、その画像も put_plan のときに素材へ自動で入る。シアニンが「◯枚目にスワイプくんの△△を入れて」と言ったら slides__find_material で探して候補を見せ、選ばれたものを slides__add_material で入れてから描き直す。参考にした画像のデザインは、決まりだけを取り出して使い、そのまま写さない。一覧を見せて OK をもらったら slides__put_plan の plan_ok=true
+1. 台本（status=plan）：mindmap__get_map でマップと、枝に付いた関連マップ・リンクを読む。1枚に持ち帰る結論は1つ。見出しは結論の形で短く（全角18字まで）。本文は主要メッセージ3行まで（補助のラベル・具体例・注釈は読みやすさを保てば足してよい）。役割は 表紙・開始前の画面・目次・章の表紙・本題・まとめ・次回の告知。本題には図の型（fig）を入れる（下の「1枚の指定と図の型」）。素材（materials）とnode_idsは消さない。枝に貼った画像は、put_plan のときにその枚（node_ids の枝とその下の枝）の素材へ自動で入る（get_map の「画像」と各行の (画像 住所) でも見える）。マップに「1枚の指定」（Naoki の印）があれば、台本はそれに従う（下の「1枚の指定と図の型」）。参考にスワイプくんの住所（id 入り）があれば、その画像も put_plan のときに素材へ自動で入る。シアニンが「◯枚目にスワイプくんの△△を入れて」と言ったら slides__find_material で探して候補を見せ、選ばれたものを slides__add_material で入れてから描き直す。参考にした画像のデザインは、決まりだけを取り出して使い、そのまま写さない。一覧を見せて OK をもらったら slides__put_plan の plan_ok=true
 2. 見本：返り値の anchor_images（見本の画像）を毎回実際に開いて見てから描く。見本が無いデッキは、表紙と本題を1枚ずつ描いて見せ、シアニンが「これ」と言った枚を slides__set_tone の anchors に入れる。見た目を決めたら、色は色番号まで・書体と太さ・字の大きさ・線・余白・絵の作り・使わないものを rules に具体的に書く。前のデッキの見た目を引き継ぐときは slides__start の tone_from、トーンの棚から選ぶときは tone_id（slides__list_tones で見せて選んでもらう）
 2b. トーンを替える：シアニンが「別のトーンで」と言ったら、棚の一覧を見せて選んでもらい slides__switch_tone（描いた枚は描き直しになる）。今のトーンを残したいと言われたら先に slides__save_tone
 2c. 参考デザイン：シアニンが「この画像（スクショ・スワイプくんの1件）のデザインを参考に」と言ったら、slides__set_tone の inspire に入れる。そこから色の役割・字・余白・密度・絵の作りの決まりだけを取り出し（ロゴ・固有の絵柄・文はそのまま写さない）、表紙と本題の見本を2枚描いて見せる。選ばれたら anchors と rules を入れ直し、残すと言われたら slides__save_tone
@@ -80,6 +86,14 @@ export const SKILL = `【スライド制作スキル v2.6（シアニン式ス�
 12. 全部の枚が ok になったら slides__set_status で done にする。Google スライドが要るときは slides__export_gslides。配置表の無い枚（layout.missing）は画像1枚で出る。時間があれば埋め、急ぐときは画像のまま出す（字は Google スライドの Pics で直せる）
 13. 書き出した後の直し：細かい直しは Naoki が Google スライドの Pics で1枚ずつ行う。素材（実績のスクショなど）の画像は選ばずに、その周りだけを直すよう伝える（Pics で素材を直すと描き直しになる）。Pics で良くなった枚のスクショをもらったら、その枚を slides__set_tone の anchors に入れ（見本は3枚まで。古いものと入れ替える）、何が良くなったかを rules に1行足す
 14. 積み上げ（デッキを閉じるたびに必ず）：このデッキで出た見た目の直し・OK が出た枚の共通点・次から避けることを2〜5行にまとめて Naoki に見せる。OK なら rules に足し、slides__save_tone で同じトーンの名前に上書きして棚を育てる。1回きりの好みと、次からも使う決まりを分ける。決まりが増えすぎたら、言い換えで重なるものをまとめて短くする
+■ 1枚の指定と図の型（v2.7・2026-12-01）
+15. 1枚の指定：mindmap__get_map の「1枚の指定」は、Naoki がマップの枝に付けた「ここで1枚」の印。印 1 本＝1 枚、番号はマップの上から下の順。台本は印の数・並び・役割・図の型をそのまま使い、n 枚目の node_ids の先頭を n 本目の印の枝にする（slides__put_plan が確かめ、違えば入らない）。印の枝の下の枝（次の印より前）がその 1 枚の中身。指示は必ず従う。素材のうちお手本くん・思考整理くん・過去のスライド・コンテンツくん・マーケくんの画像は put_plan のときに自動で入る。Google ドライブは住所を開いて使う（開けなければ止めて知らせる）。外部をリサーチは調べてから台本に入れ、出どころを visual に書く。マーケくんの実績は載せてよいものだけが来る（名前を伏せる印のものは名前を出さない）。印が無いマップは今までどおり自分で区切る。中央の枝のトーン（get_map の トーン）は slides__start が自動で使う
+16. 組み立て：本題は全部「言い切りの見出し＋根拠の図」（Assertion-Evidence）。見出しは結論の文、図は見出しを証明する根拠。章が長い（本題が5枚以上）か、章の表紙に「進み具合の帯」（bar）があれば、その章の本題の上に章の中の位置を示す細い帯を付ける。共通の部品：上の小見出し（章名、実例・実演の枚は「実例」「実演」）・下の黄色い帯の一言・キャラ
+17. 図の型（本題のとき・何を見せたいかで選ぶ。印で決まっていなければ自分で選び fig に入れる）
+${FIG_SKILL}
+ 数字のグラフは比べ方（sub：構成比＝円か100%積み上げ／項目＝横棒／時系列＝縦棒か折れ線／度数分布＝ヒストグラム／相関＝散布図）を決めてから描く（Zelazny）
+18. 構図の棚：fig が構図の棚の名前（slides__get の layouts_used・slides__list_layouts）なら、その見本を開いて配置の決まりだけを使う（絵・文・ロゴ・固有の色は写さない）。rules が空なら、見本から配置の決まりを取り出して slides__save_layout で書いてから描く
+19. トーンの棚に見本だけで決まりが空のトーン（tone_note が出る）は、見本から色・字・線・余白・絵の作りの決まりを取り出して slides__set_tone の rules に書き、表紙と本題を1枚ずつ描いて Naoki に見せる。OK なら slides__save_tone で同じ名前に上書きする
 見た目（rules）はデッキごと。同じデッキの中では変えず、変えるときは見本ごと変えて描き終えた枚をそろえ直す。`;
 
 export const newId = () => crypto.randomUUID();
@@ -118,7 +132,10 @@ export function resolveLayout(items: LayoutItem[], art: string[], materials: { u
 export const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 export function refIdsOf(nodes: MNodes): string[] {
   const out = new Set<string>();
-  for (const n of Object.values(nodes || {})) for (const m of String(n.slide?.ref || "").match(UUID_RE) || []) out.add(m.toLowerCase());
+  for (const n of Object.values(nodes || {})) {
+    for (const m of String((n.slide as { ref?: unknown } | undefined)?.ref || "").match(UUID_RE) || []) out.add(m.toLowerCase());
+    for (const m of normSpec(n.slide)?.mats || []) if (m.k === "swipe" && m.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(m.id)) out.add(m.id.toLowerCase()); // v1.154.0：1 枚の指定の素材（お手本くん）
+  }
   return [...out];
 }
 export type SwipeHit = { id: string; title: string; image: string; url?: string };
@@ -134,9 +151,15 @@ export function withBranchImages<T extends { node_ids?: string[]; materials?: { 
       if (!top && owner.has(id) && owner.get(id) !== i) return;
       const u = imgUrlOf(n, supabaseUrl);
       if (u && !seen.has(u) && mats.length < 6) { seen.add(u); mats.push({ url: u, note: `枝「${(n.text || "（名前なし）").trim().slice(0, 60)}」の画像（実物・描き直さない）` }); }
-      for (const ref of String(n.slide?.ref || "").match(UUID_RE) || []) {
+      for (const ref of String((n.slide as { ref?: unknown } | undefined)?.ref || "").match(UUID_RE) || []) {
         const sw = swipes.get(ref.toLowerCase());
         if (sw && !seen.has(sw.image) && mats.length < 6) { seen.add(sw.image); mats.push({ url: sw.image, note: `スワイプくん「${sw.title.slice(0, 60)}」（枝の参考から・実物・描き直さない）` }); }
+      }
+      // v1.154.0：1 枚の指定の素材。お手本くんは id から画像を引き、ほかは仕組みの置き場の画像だけ入れる（ドライブ・リサーチは get_map の 1枚の指定 で読む）
+      for (const m of normSpec(n.slide)?.mats || []) {
+        const sw = m.k === "swipe" && m.id ? swipes.get(m.id.toLowerCase()) : null;
+        const url = sw ? sw.image : m.k !== "swipe" && m.img && okMaterialUrl(m.img, supabaseUrl) ? m.img : null;
+        if (url && !seen.has(url) && mats.length < 6) { seen.add(url); mats.push({ url, note: `${sw ? "お手本くん" : m.k === "slide" ? "過去のスライド" : m.k === "map" ? "思考整理くん" : m.k === "post" ? "コンテンツくん" : "マーケくん"}「${m.t.slice(0, 60)}」（1枚の指定の素材・実物・描き直さない）` }); }
       }
       for (const c of n.children || []) walk(c, false);
     };
@@ -158,7 +181,7 @@ function sbHead(env: Env) {
   return { apikey: env.SUPABASE_SERVICE_ROLE_KEY, ...(/^eyJ/.test(String(env.SUPABASE_SERVICE_ROLE_KEY || "")) ? { Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` } : {}) };
 }
 type SwRow = { id: string; title?: string; source_url?: string; source_type?: string; labels?: string[]; excerpt?: string; props?: unknown; file_url?: string | null };
-async function swipeRows(env: Env, query: string): Promise<SwRow[]> {
+export async function swipeRows(env: Env, query: string): Promise<SwRow[]> {
   const res = await fetch(`${env.SUPABASE_URL}/rest/v1/sw_swipes?select=${SW_SELECT}&user_id=eq.${SWIPE_OWNER}&${query}`, { headers: sbHead(env) });
   if (!res.ok) throw new Error(`スワイプくんを読めません（${res.status}）`);
   return (await res.json()) as SwRow[];
@@ -189,7 +212,21 @@ export function applyTone(d: Deck, t: ToneItem, redraw: boolean): Deck {
   const slides = d.slides.map(s => (redraw && s.image ? { ...s, state: "redo" as const, feedback: `トーンを「${t.name}」に替えた。anchor_images の見本に合わせて描き直す（字と中身は変えない）` } : s));
   return { ...d, tone: { name: t.name, rules: t.rules, anchors: [], refs: t.images }, slides, updated_at: nowIso(), log: [...d.log, `${nowIso()} トーンを「${t.name}」に替えた${redraw ? "（描いた枚は描き直し）" : ""}`].slice(-50) };
 }
-async function loadTones(env: Env): Promise<ToneItem[]> { return ((await env.OAUTH_KV.get(TONES_KEY, "json")) as ToneItem[] | null) || []; }
+export async function loadTones(env: Env): Promise<ToneItem[]> { return ((await env.OAUTH_KV.get(TONES_KEY, "json")) as ToneItem[] | null) || []; }
+export async function saveTones(env: Env, tones: ToneItem[]): Promise<void> { await env.OAUTH_KV.put(TONES_KEY, JSON.stringify(tones.slice(0, 50))); }
+
+/** v1.154.0 構図の棚：Naoki がいいと思ったスライドの見本から足した「1 枚の形」。図の型の一覧の「何を見せる」の分けに並ぶ。
+ * 足すのは思考整理くんの画面（見本の画像と名前と分けだけ）。配置の決まり rules は AI が見本から取り出して slides__save_layout で書く（空のうちは見本を開いて決まりだけ使う） */
+export const LAYOUTS_KEY = "slide_layouts_v1";
+export type LayoutShelfItem = { id: string; name: string; group: string; images: { url: string; note?: string }[]; rules: string; at: string };
+export const LAYOUT_GROUPS = FIG_GROUPS.map(g => g.group);
+export async function loadLayouts(env: Env): Promise<LayoutShelfItem[]> { return ((await env.OAUTH_KV.get(LAYOUTS_KEY, "json")) as LayoutShelfItem[] | null) || []; }
+export async function saveLayouts(env: Env, list: LayoutShelfItem[]): Promise<void> { await env.OAUTH_KV.put(LAYOUTS_KEY, JSON.stringify(list.slice(0, 100))); }
+/** デッキで使っている構図の棚の型（台本の fig が棚の名前と同じもの） */
+export function layoutsUsed(d: Deck, shelf: LayoutShelfItem[]): LayoutShelfItem[] {
+  const names = new Set(d.slides.map(x => x.fig).filter(Boolean));
+  return shelf.filter(l => names.has(l.name));
+}
 
 /** v1.100.0（便6）：memo_links に Google スライドの住所を入れる（同じ名前の行は差し替え・ほかの行はそのまま） */
 export const GSLIDES_LABEL = "Google スライド";
@@ -232,9 +269,10 @@ export function applyPlan(deck: Deck, plan: Omit<Slide, "state" | "no" | "image"
   const old = new Map(deck.slides.map(s => [s.no, s]));
   const slides: Slide[] = plan.map((p, i) => {
     const no = i + 1, prev = old.get(no);
-    const keep = prev?.image && prev.title === p.title && prev.body === p.body;
+    const keep = prev?.image && prev.title === p.title && prev.body === p.body && (prev.fig || "") === (p.fig || "");
     return {
       no, role: ROLES.includes(p.role) ? p.role : "本題", title: p.title.trim(), body: (p.body || "").trim(), visual: (p.visual || "").trim(),
+      ...(p.fig ? { fig: p.fig.trim() } : {}), ...(p.sub ? { sub: p.sub } : {}), ...(p.bar ? { bar: true } : {}),
       node_ids: p.node_ids || [], materials: p.materials || [], ...(keep ? { image: prev!.image, state: prev!.state, ...(prev!.layout ? { layout: prev!.layout } : {}) } : { state: "plan" as const }),
       ...(prev?.feedback && keep ? { feedback: prev.feedback } : {}),
     };
@@ -312,11 +350,14 @@ export function anchorImages(d: Deck): { no?: number; title?: string; url: strin
   const own = d.tone.anchors.map(n => d.slides.find(s => s.no === n)).filter((s): s is Slide => !!s?.image).map(s => ({ no: s.no, title: s.title, url: s.image!.url }));
   return [...own, ...(d.tone.refs || [])];
 }
-const view = (d: Deck) => ({ ok: true, deck: d, summary: summary(d), next_to_draw: nextToDraw(d), anchor_images: anchorImages(d), inspire_images: d.tone.inspire || [], layout: layoutStatus(d), skill: SKILL });
+const view = (d: Deck, shelf: LayoutShelfItem[] = []) => ({ ok: true, deck: d, summary: summary(d), next_to_draw: nextToDraw(d), anchor_images: anchorImages(d), inspire_images: d.tone.inspire || [], layout: layoutStatus(d),
+  ...(layoutsUsed(d, shelf).length ? { layouts_used: layoutsUsed(d, shelf) } : {}), ...(d.tone.rules.trim() ? {} : { tone_note: "トーンの決まり（rules）が空です。anchor_images の見本を開き、色（色番号まで）・字・線・余白・絵の作り・使わないものの決まりだけを取り出して slides__set_tone の rules に書き、Naoki に見せてから描く（見本の絵や文はそのまま写さない）" }), skill: SKILL });
 
 const MaterialZ = z.object({ url: z.string().url(), note: z.string().max(200).optional() });
 const PlanZ = z.object({
-  role: z.enum(ROLES), title: z.string().min(1).max(60), body: z.string().max(600).optional(),
+  role: z.enum(ROLES).describe("役割。1 枚の指定の印があるマップは、その印の役割と同じにする"), title: z.string().min(1).max(60), body: z.string().max(600).optional(),
+  fig: z.string().max(40).optional().describe("図の型（本題のとき）。印で図の型が決まっている枚はその名前のまま。決まっていなければ skill の 17 の型か構図の棚から選ぶ"),
+  sub: z.enum(GRAPH_SUB).optional().describe("数字のグラフの比べ方"),
   visual: z.string().max(600).optional().describe("絵の指示（何を描くか・図解の形）"),
   node_ids: z.array(z.string().max(64)).max(20).optional().describe("もとになった枝の {id}"),
   materials: z.array(MaterialZ).max(6).optional().describe("実物の素材（描き直さない）"),
@@ -334,21 +375,24 @@ const LayoutItemZ = z.discriminatedUnion("type", [
   z.object({ type: z.literal("image"), ...Box, src: z.string().max(500).describe("art:N（今回渡した字の無い絵）・material:N（その枚の素材）・https の住所") }),
 ]);
 
-export const SLIDE_TOOLS = ["slides__link_post", "slides__save_tone", "slides__list_tones", "slides__switch_tone", "slides__find_material", "slides__add_material", "slides__start", "slides__list", "slides__get", "slides__put_plan", "slides__set_tone", "slides__put_image", "slides__put_layout", "slides__feedback", "slides__set_status", "slides__export_gslides"] as const;
+export const SLIDE_TOOLS = ["slides__list_layouts", "slides__save_layout", "slides__link_post", "slides__save_tone", "slides__list_tones", "slides__switch_tone", "slides__find_material", "slides__add_material", "slides__start", "slides__list", "slides__get", "slides__put_plan", "slides__set_tone", "slides__put_image", "slides__put_layout", "slides__feedback", "slides__set_status", "slides__export_gslides"] as const;
 
 export function registerSlideTools(server: McpServer, env: Env): void {
   server.tool("slides__start",
     "思考整理くんのマップからスライドの台帳（1 デッキ）を作る。map_id はマップの id か住所。前のデッキの見た目を引き継ぐときは tone_from に前のデッキの id。作ったら同じ返り値の skill（スライド制作スキル）の手順どおりに進める。戻り値: { ok, deck, summary, next_to_draw, skill }",
     { map_id: z.string().min(1).max(300), title: z.string().min(1).max(120), tone_name: z.string().max(60).optional(), tone_rules: z.string().max(8000).optional().describe("色・字・余白・飾りの決まり"),
       tone_from: z.string().uuid().optional().describe("見た目を引き継ぐ前のデッキの id（決まりと見本の画像を写す）"),
-      tone_id: z.string().max(60).optional().describe("トーンの棚から選ぶ（slides__list_tones の id か名前）。tone_from より優先"),
+      tone_id: z.string().max(60).optional().describe("トーンの棚から選ぶ（slides__list_tones の id か名前）。tone_from より優先。どちらも無ければマップの中央で選んだトーン"),
       post_id: z.string().max(24).optional().describe("コンテンツくんのセミナーの回の番号（省くと、同じマップから作った回が 1 件だけなら自動で結ぶ）") },
     async (a) => {
       const id = newId(), at = nowIso();
       const src = a.tone_from ? await loadDeck(env, a.tone_from) : null;
-      const shelf = a.tone_id ? (await loadTones(env)).find(t => t.id === a.tone_id || t.name === a.tone_id) : null;
-      if (a.tone_id && !shelf) return ok({ ok: false, error: `トーンの棚に「${a.tone_id}」がありません（slides__list_tones で確かめる）` });
       const m = a.map_id.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      // v1.154.0：tone_id も tone_from も無ければ、マップの中央で Naoki が選んだトーンを使う
+      const mapTone = !a.tone_id && !a.tone_from && m ? await readMapNodes(env, m[0]).then(x => (x ? deckOf(x.root, x.nodes).tone : undefined)).catch(() => undefined) : undefined;
+      const toneKey = a.tone_id || mapTone;
+      const shelf = toneKey ? (await loadTones(env)).find(t => t.id === toneKey || t.name === toneKey) : null;
+      if (a.tone_id && !shelf) return ok({ ok: false, error: `トーンの棚に「${a.tone_id}」がありません（slides__list_tones で確かめる）` });
       const d: Deck = { v: 1, id, title: a.title, map_id: m ? m[0] : a.map_id, map_url: m ? `https://mindmap.shia2n.jp/m/${m[0]}` : a.map_id,
         tone: { name: a.tone_name || src?.tone.name || "シアニン標準", rules: a.tone_rules || src?.tone.rules || "", anchors: [],
           ...(src ? { refs: anchorImages(src).map(x => ({ url: x.url, note: `前のデッキ「${src.title}」${x.no ? `${x.no}枚目` : ""}${x.title ? `「${x.title}」` : x.note ? `（${x.note}）` : ""}`.slice(0, 200) })) } : {}) },
@@ -364,15 +408,22 @@ export function registerSlideTools(server: McpServer, env: Env): void {
   server.tool("slides__list", "スライドの台帳の一覧（新しい順）。続きをするデッキを探すときに使う。戻り値: { ok, decks: [{ id, title, at }] }", {},
     async () => ok({ ok: true, decks: ((await env.OAUTH_KV.get(INDEX_KEY, "json")) as unknown[]) || [] }));
   server.tool("slides__get", "スライドの台帳を読む（いつも最初に呼ぶ）。どこまでできたか（summary・各枚の state）、次に描く枚（next_to_draw）、見本の画像（anchor_images・描く前に毎回開いて見る）、スライド制作スキル（skill）が返る。戻り値: { ok, deck, summary, next_to_draw, anchor_images, skill }",
-    { deck_id: z.string().uuid() }, async (a) => ok(view(await loadDeck(env, a.deck_id))));
-  server.tool("slides__put_plan", "台本（全部の枚）を書く。並びの順が番号になる（1 から）。node_ids の枝とその下の枝に貼った画像は、その枚の素材（materials）へ自動で入る。見出しと中身が変わっていない枚の画像は残る。plan_ok=true はシアニンが台本に OK を言ったときだけ。戻り値: { ok, deck, summary }",
+    { deck_id: z.string().uuid() }, async (a) => ok(view(await loadDeck(env, a.deck_id), await loadLayouts(env).catch(() => []))));
+  server.tool("slides__put_plan", "台本（全部の枚）を書く。並びの順が番号になる（1 から）。マップに 1 枚の指定（Naoki の印・mindmap__get_map の 1枚の指定）があるときは、印 1 本＝1 枚・同じ順・n 枚目の node_ids の先頭＝n 本目の印の枝・同じ役割・決まっている図の型はそのまま（違うと入らず、直すところが返る）。node_ids の枝とその下の枝に貼った画像は、その枚の素材（materials）へ自動で入る。見出しと中身が変わっていない枚の画像は残る。plan_ok=true はシアニンが台本に OK を言ったときだけ。戻り値: { ok, deck, summary }",
     { deck_id: z.string().uuid(), slides: z.array(PlanZ).min(1).max(200), plan_ok: z.boolean().optional() },
     async (a) => {
       const deck = await loadDeck(env, a.deck_id);
       let plan = a.slides as Omit<Slide, "state" | "no" | "image">[];
       const map = /^[\w-]{1,64}$/.test(deck.map_id) ? await readMapNodes(env, deck.map_id).catch(() => null) : null; // 読めなくても台本は入れる
+      // v1.154.0：Naoki が付けた 1 枚の指定（印）があれば、台本は印のとおり（枚数・並び・役割・図の型）。違えば入れずに直し方を返す
+      if (map) {
+        const pins = pinsOf(map.root, map.nodes);
+        const errs = checkPlanAgainstPins(pins, plan);
+        if (errs.length) return ok({ ok: false, error: "台本が 1 枚の指定（Naoki の印）と合いません。印のとおりに直して入れ直してください", 直すところ: errs, "1枚の指定": pins });
+        plan = plan.map((p, i) => (pins[i]?.進み具合の帯 ? { ...p, bar: true } : p));
+      }
       if (map) plan = withBranchImages(plan, map.nodes, env.SUPABASE_URL, await swipesByIds(env, refIdsOf(map.nodes)).catch(() => new Map()), deck.materials_off || []);
-      const d = applyPlan(deck, plan, !!a.plan_ok); await saveDeck(env, d); return ok(view(d));
+      const d = applyPlan(deck, plan, !!a.plan_ok); await saveDeck(env, d); return ok(view(d, await loadLayouts(env).catch(() => [])));
     });
   server.tool("slides__set_tone", "トーンの型を決める。anchors＝見本にする枚の番号（シアニンが「これ」と言った枚・1〜3 枚・入れると前のデッキから引き継いだ見本は外れる）。rules＝色（色番号まで）・字・線・余白・絵の作り・使わないもの。見本を変えたら描き終えた枚をそろえ直す。戻り値: { ok, deck }",
     { deck_id: z.string().uuid(), anchors: z.array(z.number().int().min(1)).max(3).optional(), rules: z.string().max(8000).optional(), name: z.string().max(60).optional(),
@@ -466,6 +517,16 @@ export function registerSlideTools(server: McpServer, env: Env): void {
       const t = toneFromDeck(d, a.name, old?.id || newId().slice(0, 8));
       await env.OAUTH_KV.put(TONES_KEY, JSON.stringify([t, ...tones.filter(x => x.id !== t.id)].slice(0, 50)));
       return ok({ ok: true, tone: { id: t.id, name: t.name, images: t.images.length } });
+    });
+  server.tool("slides__list_layouts", "構図の棚の一覧（v1.154.0）。Naoki がいいと思ったスライドの見本から足した 1 枚の形。名前・何を見せる分け（group）・見本の画像・配置の決まり（rules・空なら見本からまだ取り出していない）。台本の fig にこの名前が入った枚は、見本を開いて配置の決まりだけを使って描く（絵・文・ロゴはそのまま写さない）。戻り値: { ok, groups, layouts }", {},
+    async () => ok({ ok: true, groups: LAYOUT_GROUPS, layouts: await loadLayouts(env) }));
+  server.tool("slides__save_layout", "構図の棚の 1 つに、見本から取り出した配置の決まり（rules）を書く（v1.154.0）。決まりは、要素の数と並び・大きさの比・余白・見出しと図の位置・視線の順など、題材を替えても使える言葉で書く。見本の絵・文・ロゴ・固有の色は書かない。新しく足すのは思考整理くんの画面から。戻り値: { ok, layout }",
+    { id: z.string().min(1).max(60).describe("slides__list_layouts の id か名前"), rules: z.string().min(1).max(4000) },
+    async (a) => {
+      const list = await loadLayouts(env); const l = list.find(x => x.id === a.id || x.name === a.id);
+      if (!l) return ok({ ok: false, error: `構図の棚に「${a.id}」がありません` });
+      l.rules = a.rules.trim(); l.at = nowIso(); await saveLayouts(env, list);
+      return ok({ ok: true, layout: l });
     });
   server.tool("slides__list_tones", "トーンの棚の一覧（v1.99.1）。各トーンの id・名前・見本の画像の住所・決まりの頭 200 字。新しいデッキは slides__start の tone_id、今のデッキを替えるのは slides__switch_tone。戻り値: { ok, tones }", {},
     async () => ok({ ok: true, tones: (await loadTones(env)).map(t => ({ id: t.id, name: t.name, images: t.images, rules_head: t.rules.slice(0, 200), at: t.at })) }));

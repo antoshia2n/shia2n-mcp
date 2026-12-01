@@ -70,7 +70,7 @@ test("枝の画像：get_map に住所とスライドの指示が出て、台本
   };
   const out = toOutline("r", nodes, undefined, S);
   assert.match(out, /- 実績 \(画像 https:\/\/x\.supabase\.co\/storage\/v1\/object\/public\/mindmap\/u\/1\.png\) \{a\}/);
-  assert.match(out, /スライドの指示: 種類 比較 ／ デザイン 左右に並べる/);
+  assert.match(out, /1枚の指定: 1枚目 ／ 本題・対比 ／ 指示 デザイン：左右に並べる/); // v1.154.0：古い形は新しい形に直して出す
   assert.match(out, /b の子 \(画像\) \{b1\}/); // 形が変な住所は出さない
   assert.deepEqual(imagesOf("r", nodes, S).map(x => x.node_id), ["a", "a1"]);
   assert.equal(splitLink(`- 実績 (画像 ${S}/storage/v1/object/public/mindmap/u/1.png) {a}`.slice(2)).text, "実績");
