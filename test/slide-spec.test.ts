@@ -86,7 +86,7 @@ test("スキルに 17 の図の型と 1 枚の指定の決まりが入ってい�
 
 test("マーケくんの実績は載せてよい行だけ・マップの画像は枝ごと", () => {
   const items = resultItems([{ id: 1, title: "30万", publish: "unknown" }, { id: 2, title: "3000人", publish: "anon", whose: "person", checked: false }, { id: 3, title: "100万", publish: "name", whose: "me", checked: true }]);
-  assert.deepEqual(items.map(i => [i.id, i.publish, i.meta]), [["2", "anon", "生徒・お客さんの実績・数字はまだ確かめていない"], ["3", "name", "自分の実績"]]);
+  assert.deepEqual(items.map(i => [i.id, i.publish, i.meta]), [["2", "anon", "生徒・お客さんの実績・名前は伏せる・数字はまだ確かめていない"], ["3", "name", "自分の実績"]]);
   const m = mapImageItems([{ id: "m1", title: "地図", root: "r", nodes: tree() }], SB);
   assert.deepEqual(m.map(x => x.id), ["m1:a1x"]);
 });
