@@ -99,7 +99,8 @@ async function keepOne(env: Env, a: { stage: string; title: string; why?: string
   if (!up.ok) return { stage: a.stage, error: `お手本くんの入れ物に上げられません（${up.status}）` };
   const shot = `${env.SUPABASE_URL}/storage/v1/object/public/swipe-files/${name}`;
   const row = {
-    user_id: SWIPE_OWNER, source_url: null, title: a.title.slice(0, 120) || "スクショ", title_auto: false, reason: (a.why || "").slice(0, 400),
+    // file_url にも画像の住所を入れる（sw_swipes は source_url・body・file_url のどれかが必須。props.shot だけだと 400 で入らない）
+    user_id: SWIPE_OWNER, source_url: null, file_url: shot, title: a.title.slice(0, 120) || "スクショ", title_auto: false, reason: (a.why || "").slice(0, 400),
     source_type: "その他", status: "未活用", visibility: "private", table_id: null, refs: [], labels: [], grade: 0,
     props: { shot, from: "dropbox", ...(a.dropbox_path ? { dropbox_path: a.dropbox_path.slice(0, 500) } : {}) },
   };
