@@ -46,6 +46,11 @@
     {
       "binding": "BACKUP_BUCKET",
       "bucket_name": "shia2n-backup"
+    },
+    // v1.155.0：マーケくんのファイル置き場（実績・メディアの画像）。読むだけ（src/marke-assets.ts）
+    {
+      "binding": "MARKE_BUCKET",
+      "bucket_name": "utage-alt-demo-images"
     }
   ],
   "triggers": {
