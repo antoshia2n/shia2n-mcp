@@ -19,7 +19,7 @@ import { normSpec, pinsOf, deckOf, checkPlanAgainstPins, FIG_GROUPS, GRAPH_SUB }
 export const DECK_PREFIX = "slide_deck:";
 export const INDEX_KEY = "slide_decks_index_v1";
 export const IMG_PATH = "/slides/img/";
-const ORIGIN = "https://shia2n-mcp.gameister1.workers.dev";
+export const ORIGIN = "https://shia2n-mcp.gameister1.workers.dev";
 
 /** v1.154.0：役割を 1 枚の指定の 7 つにそろえた（開始前の画面・目次・章の表紙・次回の告知）。古い 章・図解・実績 も読めるよう残す（図解・実績は本題＋図の型として扱う） */
 export const ROLES = ["表紙", "開始前の画面", "目次", "章の表紙", "章", "本題", "図解", "実績", "まとめ", "次回の告知"] as const;
@@ -194,11 +194,13 @@ export async function swipesByIds(env: Env, ids: string[]): Promise<Map<string, 
   }
   return m;
 }
-/** 素材の住所として受けるのは、仕組みの置き場（Supabase の公開の置き場と /slides/img/）だけ（よそのサイトの画像を素材にしない） */
+/** 素材の住所として受けるのは、仕組みの置き場（Supabase の公開の置き場と /slides/img/ と /slides/marke/）だけ（よそのサイトの画像を素材にしない） */
 export function okMaterialUrl(url: string, supabaseUrl: string | undefined): boolean {
   if (!/^https:\/\//.test(url)) return false;
   const sb = String(supabaseUrl || "").replace(/\/+$/, "");
-  return (!!sb && url.startsWith(`${sb}/storage/v1/object/public/`)) || url.startsWith(`${ORIGIN}${IMG_PATH}`);
+  return (!!sb && url.startsWith(`${sb}/storage/v1/object/public/`)) || url.startsWith(`${ORIGIN}${IMG_PATH}`)
+    // v1.155.0：マーケくんの実績・メディアの素材の住所（期限なし・載せてよい範囲を開くたびに見る）。見るだけの住所 /v/ は 1 時間で切れるので受けない
+    || /^\/slides\/marke\/[rm]\/[0-9a-f-]{36}\/[A-Za-z0-9_-]{32}$/.test(url.startsWith(ORIGIN) ? url.slice(ORIGIN.length) : "");
 }
 
 /** v1.99.1（便5b）トーンの棚：名前を付けた見た目（決まり＋見本の画像）。デッキをまたいで選んで使う */

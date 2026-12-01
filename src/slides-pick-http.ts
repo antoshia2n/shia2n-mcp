@@ -15,34 +15,30 @@
  */
 import type { Env } from "./index.js";
 import { verifyIdToken } from "./gate.js";
-import { callB } from "./tools-b.js";
+import { findResults, findMediaImages, materialUrl, viewUrl, MARKE_SITE } from "./marke-assets.js";
 import { imgUrlOf, type MNodes } from "./mindmap-core.js";
 import {
   INDEX_KEY, DECK_PREFIX, parseDeck, searchSlides, swipeRows, swipeImageOf, swipesByIds, okMaterialUrl, newId, nowIso,
-  loadTones, saveTones, loadLayouts, saveLayouts, LAYOUT_GROUPS, type Deck,
+  loadTones, saveTones, loadLayouts, saveLayouts, LAYOUT_GROUPS, ORIGIN, type Deck,
 } from "./slides.js";
 
 export const MINDMAP_ORIGIN = "https://mindmap.shia2n.jp";
+/** v1.155.0：お手本くんの「実績」（Naoki 本人だけ）も同じ口を使う */
+export const SWIPE_ORIGIN = "https://swipe.shia2n.jp";
+export const PICK_ORIGINS = [MINDMAP_ORIGIN, SWIPE_ORIGIN];
 export const SLIDES_PICK_PATH = "/slides/pick";
-const headers = { "Access-Control-Allow-Origin": MINDMAP_ORIGIN, "Vary": "Origin", "Cache-Control": "no-store" };
-const res = (body: unknown, status = 200) => Response.json(body, { status, headers });
+const resFor = (origin: string) => (body: unknown, status = 200) => Response.json(body, { status, headers: { "Access-Control-Allow-Origin": origin, "Vary": "Origin", "Cache-Control": "no-store" } });
 
 export type PickItem = { id: string; title: string; meta: string; img?: string; url?: string; publish?: "name" | "anon" };
 export const FROMS = ["swipe", "map", "slide", "post", "result", "media"] as const;
 const clean = (v: string) => v.replace(/[,()*%\\"]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
 const sbHead = (env: Env) => ({ apikey: env.SUPABASE_SERVICE_ROLE_KEY, ...(/^eyJ/.test(String(env.SUPABASE_SERVICE_ROLE_KEY || "")) ? { Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` } : {}) });
 
-/** マーケくんの道具の返事（content[0].text の JSON）を取り出す */
-function bJson(r: unknown): any {
-  const t = r && typeof r === "object" && Array.isArray((r as any).content) ? (r as any).content[0]?.text : null;
-  if (typeof t !== "string") return r;
-  try { return JSON.parse(t); } catch { return null; }
-}
-/** マーケくんの実績から、載せてよい（name／anon）行だけを候補にする。数字を人が確かめていない行は meta に書く */
+/** マーケくんの実績から、載せてよい（name／anon）行だけを候補にする。anon は誰の実績かを出さない。数字を人が確かめていない行は meta に書く */
 export function resultItems(rows: any[]): PickItem[] {
   return (Array.isArray(rows) ? rows : []).filter(r => r && (r.publish === "name" || r.publish === "anon")).map(r => ({
     id: String(r.id), title: String(r.title || "（成果なし）").slice(0, 120),
-    meta: [r.whose === "me" ? "自分の実績" : "生徒・お客さんの実績", r.checked ? "" : "数字はまだ確かめていない"].filter(Boolean).join("・"),
+    meta: [r.whose === "me" ? "自分の実績" : r.publish === "name" && r.who_name ? `${String(r.who_name).slice(0, 30)}さんの実績` : "生徒・お客さんの実績", r.publish === "anon" ? "名前は伏せる" : "", r.checked ? "" : "数字はまだ確かめていない"].filter(Boolean).join("・"),
     publish: r.publish, ...(r.link_url ? { url: String(r.link_url) } : {}),
   }));
 }
@@ -82,14 +78,13 @@ async function find(env: Env, from: string, q: string): Promise<PickItem[]> {
     return ((await r.json()) as any[]).map(p => ({ id: String(p.id), title: p.title || "（題なし）", meta: [p.post_type, p.platform, (p.datetime || "").slice(0, 10)].filter(Boolean).join("・") || "コンテンツくん" }));
   }
   if (from === "result") {
-    const r = bJson(await callB(env, "tools/call", { name: "find_results", arguments: { ...(w ? { q: w } : {}), limit: 100 } }));
-    if (!r || r.ok === false) throw new Error(`マーケくんの実績を読めません${r?.message ? `（${r.message}）` : ""}`);
-    return resultItems(r.items).slice(0, 30);
+    const rows = await findResults(env, { q: w, publishable: true, limit: 60 });
+    const items = resultItems(rows).slice(0, 30);
+    return Promise.all(items.map(async it => { const r = rows.find(x => x.id === it.id); return r?.r2_key ? { ...it, img: await materialUrl(env, ORIGIN, "r", it.id) } : it; }));
   }
   if (from === "media") {
-    const r = bJson(await callB(env, "tools/call", { name: "list_media", arguments: { kind: "image", ...(w ? { q: w } : {}), limit: 30 } }));
-    if (!r || r.ok === false) throw new Error(`マーケくんのメディアを読めません${r?.message ? `（${r.message}）` : ""}`);
-    return (Array.isArray(r.items) ? r.items : []).map((m: any) => ({ id: String(m.id), title: String(m.name || "（名前なし）"), meta: `マーケくん・${m.folder || "メディア"}` }));
+    const rows = await findMediaImages(env, w, 30);
+    return Promise.all(rows.map(async m => ({ id: m.id, title: String(m.name || "（名前なし）"), meta: `マーケくん・${m.folder || "メディア"}`, img: await materialUrl(env, ORIGIN, "m", m.id) })));
   }
   throw new Error("from が違います");
 }
@@ -111,9 +106,23 @@ export function parseAddBody(raw: string): { op: "add_layout" | "add_tone"; name
   return { op: d.op, name, ...(d.op === "add_layout" ? { group: d.group } : {}), ...(image_url ? { image_url } : {}), ...(swipe_id ? { swipe_id } : {}) };
 }
 
+/** お手本くんの「実績」：マーケくんの実績を全部（載せてよい範囲を問わず）見る。画像は 1 時間だけ見られる住所 */
+async function resultsForOwner(env: Env, u: URL) {
+  const rows = await findResults(env, { q: u.searchParams.get("q") || "", folder: u.searchParams.get("folder") || "", publish: u.searchParams.get("publish") || "", whose: u.searchParams.get("whose") || "", limit: 200 });
+  const items = await Promise.all(rows.map(async r => ({
+    id: r.id, title: r.title || "（成果なし）", who: r.who_name || "", whose: r.whose, folder: r.folder || "", date: r.achieved_on || "",
+    publish: r.publish || "unknown", checked: !!r.checked, labels: Array.isArray(r.labels) ? r.labels.slice(0, 6) : [], link: r.link_url || "",
+    img: r.r2_key ? await viewUrl(env, ORIGIN, "r", r.id) : null,
+  })));
+  const folders = [...new Set(rows.map(r => r.folder).filter((f): f is string => !!f))].sort();
+  return { ok: true, items, folders, marke: MARKE_SITE };
+}
+
 export async function handleSlidesPick(request: Request, env: Env): Promise<Response> {
-  if (request.headers.get("Origin") !== MINDMAP_ORIGIN) return Response.json({ error: "origin_not_allowed" }, { status: 403 });
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...headers, "Access-Control-Allow-Methods": "GET,POST,OPTIONS", "Access-Control-Allow-Headers": "Authorization,Content-Type", "Access-Control-Max-Age": "300" } });
+  const origin = request.headers.get("Origin") || "";
+  if (!PICK_ORIGINS.includes(origin)) return Response.json({ error: "origin_not_allowed" }, { status: 403 });
+  const res = resFor(origin);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": origin, "Vary": "Origin", "Cache-Control": "no-store", "Access-Control-Allow-Methods": "GET,POST,OPTIONS", "Access-Control-Allow-Headers": "Authorization,Content-Type", "Access-Control-Max-Age": "300" } });
   if (!["GET", "POST"].includes(request.method)) return res({ error: "method_not_allowed" }, 405);
   const auth = request.headers.get("Authorization") || "";
   if (!auth.startsWith("Bearer ")) return res({ error: "missing_firebase_token", message: "ログインの札がありません。開き直してください" }, 401);
@@ -129,6 +138,7 @@ export async function handleSlidesPick(request: Request, env: Env): Promise<Resp
           tones: tones.map(t => ({ id: t.id, name: t.name, image: t.images[0]?.url || null, rules_empty: !t.rules.trim() })),
           layouts: layouts.map(l => ({ id: l.id, name: l.name, group: l.group, image: l.images[0]?.url || null, rules_empty: !l.rules.trim() })) });
       }
+      if (op === "results") return res(await resultsForOwner(env, u));
       if (op === "find") {
         const from = u.searchParams.get("from") || "";
         if (!(FROMS as readonly string[]).includes(from)) return res({ error: "invalid_from" }, 400);
@@ -136,6 +146,7 @@ export async function handleSlidesPick(request: Request, env: Env): Promise<Resp
       }
       return res({ error: "invalid_op" }, 400);
     }
+    if (origin !== MINDMAP_ORIGIN) return res({ error: "origin_not_allowed" }, 403);
     const body = parseAddBody(await request.text());
     let url = body.image_url, note: string | undefined;
     if (body.swipe_id) { const sw = (await swipesByIds(env, [body.swipe_id])).get(body.swipe_id); if (!sw) return res({ ok: false, message: "そのお手本くんは見つからないか、画像がありません" }, 400); url = sw.image; note = `お手本くん「${sw.title.slice(0, 60)}」`; }
