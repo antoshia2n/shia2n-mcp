@@ -15,7 +15,7 @@ import type { Env } from "./index.js";
 
 const DEFAULT_B_MCP_URL = "https://utage-alt-demo.gameister1.workers.dev/mcp";
 
-async function callB(env: Env, method: string, params: Record<string, unknown>): Promise<unknown> {
+export async function callB(env: Env, method: string, params: Record<string, unknown>): Promise<unknown> {
   const url = (env.B_MCP_URL ?? DEFAULT_B_MCP_URL).replace(/[/]+$/, "");
   const secret = env.B_MCP_SECRET ?? "";
   if (!secret) return { ok: false, message: "合言葉が設定されていません（B_MCP_SECRET）。B の MCP_SECRET と同じ値を shia2n-mcp の Secret に入れると使えます。" };

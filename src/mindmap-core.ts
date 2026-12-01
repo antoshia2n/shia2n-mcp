@@ -13,11 +13,16 @@
  *   ・印の形（id・色）は画面と同じ決まりで作る（画面が読み込むときに外さないため）
  */
 
+import { normSpec, specLine, pinsOf } from "./slide-spec.js";
+
 export type MNode = {
   id: string; text: string; children: string[]; parent: string | null;
   collapsed?: boolean; color?: string | null; side?: string | null; hue?: string;
   memo?: string; link?: string; img?: unknown; ai?: string; check?: "todo" | "done"; tm?: string; by?: "ai";
-  slide?: { type?: string; ref?: string; design?: string };
+  /** 1 枚の指定（v:2）か古い形（便 12）。読むのは slide-spec.ts の normSpec */
+  slide?: { type?: string; ref?: string; design?: string } | Record<string, unknown>;
+  /** 中心の枝だけ：スライド全体のトーン（slide-spec.ts の deckOf） */
+  deck?: Record<string, unknown>;
 };
 export type MNodes = Record<string, MNode>;
 
@@ -71,10 +76,10 @@ export function imgUrlOf(n: MNode | undefined, supabaseUrl: string | undefined):
   if (typeof p !== "string" || !/^[\w\-./]+$/.test(p) || p.includes("..") || !supabaseUrl) return null;
   return `${String(supabaseUrl).replace(/\/+$/, "")}/storage/v1/object/public/${MINDMAP_IMG_BUCKET}/${p}`;
 }
-/** 枝のスライドの指示（種類・参考・デザイン）を 1 行に */
-export function slideLine(n: MNode): string {
-  const s = n.slide; if (!s || typeof s !== "object") return "";
-  return [s.type && `種類 ${s.type}`, s.ref && `参考 ${oneLine(s.ref)}`, s.design && `デザイン ${oneLine(s.design)}`].filter(Boolean).join(" ／ ");
+/** v1.154.0：枝の 1 枚の指定を 1 行に（番号はマップ全体の上から下の順。古い形も新しい形に直して出す） */
+export function slideLine(n: MNode, no = 0): string {
+  const s = normSpec(n.slide); if (!s) return "";
+  return specLine(no, s);
 }
 /** 画像が付いた枝の一覧（スライドの素材にする） */
 export function imagesOf(root: string, nodes: MNodes, supabaseUrl: string | undefined, from?: string): { node_id: string; 枝: string; url: string }[] {
@@ -88,12 +93,13 @@ export function imagesOf(root: string, nodes: MNodes, supabaseUrl: string | unde
 export function toOutline(root: string, nodes: MNodes, from?: string, supabaseUrl?: string): string {
   const start = from && nodes[from] ? from : root;
   const lines: string[] = [];
+  const nos = new Map(pinsOf(root, nodes).map(p => [p.node_id, p.no] as const));
   const head = nodes[start];
   if (!head) return "";
   lines.push(`# ${(head.text || "（名前なし）").trim()} {${start}}`);
   if (head.memo) lines.push(`  メモ: ${oneLine(head.memo)}`);
   if (head.ai) lines.push(`  AI への指示: ${oneLine(head.ai)}`);
-  if (slideLine(head)) lines.push(`  スライドの指示: ${slideLine(head)}`);
+  if (slideLine(head)) lines.push(`  1枚の指定: ${slideLine(head, nos.get(start))}`);
   const walk = (id: string, d: number) => {
     for (const c of nodes[id]?.children ?? []) {
       const n = nodes[c]; if (!n) continue;
@@ -103,7 +109,7 @@ export function toOutline(root: string, nodes: MNodes, from?: string, supabaseUr
       lines.push(`${pad}- ${ck}${(n.text || "（名前なし）").trim()}${tags ? " " + tags : ""} {${c}}`);
       if (n.memo) lines.push(`${pad}  メモ: ${oneLine(n.memo)}`);
       if (n.ai) lines.push(`${pad}  AI への指示: ${oneLine(n.ai)}`);
-      if (slideLine(n)) lines.push(`${pad}  スライドの指示: ${slideLine(n)}`);
+      if (slideLine(n)) lines.push(`${pad}  1枚の指定: ${slideLine(n, nos.get(c))}`);
       walk(c, d + 1);
     }
   };

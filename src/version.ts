@@ -11,4 +11,4 @@
  * 版を上げるときは、この 1 行だけを書き換える。
  * 何を変えたかは index.ts の先頭の履歴に足す。
  */
-export const APP_VERSION = "1.153.1"; // 2026-11-30 TaskMaster の道具：sub_ops を JSON の文字でも受け取る
+export const APP_VERSION = "1.154.0"; // 2026-12-01 スライド制作の便①：思考整理くんの 1 枚の指定（印・役割・図の型・指示・素材・トーン）と受け口 /slides/pick
