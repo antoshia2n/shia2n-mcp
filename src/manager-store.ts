@@ -147,6 +147,10 @@ export async function yourTurnChats(env: SbEnv): Promise<Row[]> {
   const rows: Row[] = (await sb(env, `mk_chats?select=no,url,turn,turn_at,state&or=(turn.in.(${enc("新着")},Naoki),state.eq.${enc("判断待ち")})&limit=200`)) || [];
   return rows.filter((r) => r.state !== "寝かせ中" && r.state !== "閉じた").map((r) => ({ ...r, url: r.url ? (chatPageOf(r.url)?.url ?? r.url) : null }));
 }
+/** v1.156.0：決めることの候補（判断待ち と 返事が来た）。並べ方と 24 時間の線は manager-core の decideRows */
+export async function decideCandidates(env: SbEnv): Promise<Row[]> {
+  return (await sb(env, `mk_chats?select=${CHAT_COLS}&or=(state.eq.${enc("判断待ち")},turn.eq.${enc("新着")})&state=not.in.(${enc("寝かせ中")},${enc("閉じた")})&limit=300`)) || [];
+}
 /** v1.150.4：AI が答え始めたタブ（拡張の「AI」の合図）を覚える。古いものは 1 日で消す */
 export async function noteBusy(env: SbEnv, url: string, service: string, turns: number, key: string | null): Promise<void> {
   await sb(env, "mk_busy", { method: "POST", headers: { Prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ url, service, turns: Number.isFinite(turns) && turns > 0 ? Math.floor(turns) : null, turn_key: key ? key.slice(0, 200) : null, at: new Date().toISOString() }) });
@@ -443,6 +447,8 @@ export async function attachWorkId(env: SbEnv, chatNo: number, workId: number | 
 }
 
 export async function updateWork(env: SbEnv, id: number, patch: Record<string, unknown>): Promise<Row> {
+  // v1.156.0：状態を変えるときは closed_at もそろえる（前はチャットの側から済みにすると closed_at が空のままで、アーカイブの並びが狂っていた）
+  if (patch.state !== undefined && patch.closed_at === undefined) patch = { ...patch, closed_at: patch.state === "進行中" ? null : new Date().toISOString() };
   const rows = await sb(env, `mk_works?id=eq.${id}&select=${WORK_COLS}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...patch, touched_at: new Date().toISOString() }) });
   if (!rows?.[0]) throw new ManagerError("work_not_found", `作業 ${id} はありません`);
   return rows[0];
