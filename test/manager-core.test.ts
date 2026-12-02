@@ -355,3 +355,15 @@ test("decideRows：判断待ちと新しい返事だけを古い順に・48時�
   assert.equal(out[0].stale, true);
   assert.equal(out[1].stale, false);
 });
+
+// v1.157.0：自動で完了にしてよい作業
+import { workIdle } from "../src/manager-core.js";
+test("workIdle：中のチャットが全部閉じ・タブ無しだけ。受け箱・タブあり・チャット無しは除く", () => {
+  const keep = ["受け箱"];
+  assert.equal(workIdle({ state: "進行中", name: "A", tabs: null }, ["閉じた", "閉じた"], keep), true);
+  assert.equal(workIdle({ state: "進行中", name: "A", tabs: null }, ["閉じた", "寝かせ中"], keep), false);
+  assert.equal(workIdle({ state: "進行中", name: "A", tabs: [{ url: "https://x" }] }, ["閉じた"], keep), false);
+  assert.equal(workIdle({ state: "進行中", name: "A", tabs: null }, [], keep), false);
+  assert.equal(workIdle({ state: "進行中", name: "受け箱", tabs: null }, ["閉じた"], keep), false);
+  assert.equal(workIdle({ state: "済み", name: "A", tabs: null }, ["閉じた"], keep), false);
+});

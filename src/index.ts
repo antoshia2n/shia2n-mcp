@@ -553,6 +553,7 @@
  * v1.150.0（2026-11-23 開発部・Naoki OK 17:57）：TaskMaster の「先延ばし」に合わせた。taskmaster__list_tasks が先延ばしの回数（postponed）と直近 10 回の履歴（postpones）を返す。繰り返しの次の回は、先延ばしする前の日付（repeatFrom）から数え、ずらした日より後にする（画面の nextRepeatDates と同じ）。次の回に先延ばしの記録を持ち越さない。
  * v1.149.0（2026-11-23 開発部・Naoki OK 17:04）：マネージャーくんの 15・45 分ごとの TaskMaster の写し（syncFromTaskmaster）を、結んだタスクだけ id で読む形に。それまでは毎回未完了のタスクを全部（193 件）読み、1 日約 9,300 回。同じ日の 16 時台に Firestore の無料枠（1 日 5 万回の読み）を使い切り、ログインと TaskMaster が止まった。
  * v1.152.0（2026-11-27 開発部・ブレインくん AI の候補 2便目・Naoki OK 12:57）：brain__suggest（Claude がノートを読んで出したキーワード・パターン・タスクの候補をブレインくんの「AI の候補」br_ai に入れる。ノートは作らない。候補箱に同じ種類・同じ題がある（捨てたものも含む）・同じ題のノートがあるものは入れない）と brain__send_tasks（Naoki が画面で「TaskMaster へ入れる」を押したタスクを TaskMaster へ送り、送った印 sent を付ける。元のノートへのリンクつき）を足した。11/21 の「AI の抜き出しはしない」は「候補を出すだけで、決めるのは Naoki」に置き換え。計算は src/brain-core.ts の planSuggestions、試験は test/brain-core.test.ts。表 br_ai は brain-kun の schema.sql（PR #9）。新しい鍵は 0 個。
+ * v1.157.0（2026-12-02 開発部・Naoki「進めて」15:45）：マネージャーくんの自動の片づけ。15・45 分の枠で、14 日触っていない寝かせ中のチャットを閉じる（auto_closed_at の印・触るか AI が答え始めると進行中へ戻る）、中のチャットが全部閉じた作業を完了にする（タブを保存した作業・受け箱・改善係は除く・TaskMaster のタスクも完了に・auto_closed_at の印）。自動で完了にした作業は、中のチャットが戻ると作業も進行中へ戻す（タスクも未完了へ）。状態を手で決め直したら印は消す。中身は manager-core の CLOSE_AFTER_MS・workIdle（試験は test/manager-core.test.ts）と manager-store の closeLongAsleep・completeIdleWorks・wakeChat。Supabase は manager_kun_auto_tidy（mk_chats・mk_works に auto_closed_at）。設定の追加 0 個。
  * v1.156.1（2026-12-02 開発部・Naoki「一旦止めるとかの判断はどうしたら」15:35）：「決める」の行に 寝かせる・閉じる のボタン（その場で状態を変え、6 秒は元に戻せる。判断待ちなら TaskMaster の「判断：」も済みに）。読み口は今までの POST update。設定の追加 0 個。
  * v1.156.0（2026-12-02 開発部・Naoki「理想と作業効率の目線で最適化」→ 作る前の 1 枚に OK 15:22）：マネージャーくんの最初の画面を「決める」に（本体・パネルとも。判断待ちと 24 時間以内に返事が来たチャットだけ・待たせている長い順・48 時間超えは赤・「開く」でそのチャットへ）。読み口 GET /manager/api/decide（manager-core の decideRows・試験は test/manager-core.test.ts）。manager__waiting に 48時間を超えた判断待ち と 返事に書くこと（統括が朝いちばんに Naoki へ知らせる）。「Naoki の番（返事待ち）」の印をやめた。使っていない仕組みを画面から畳む：保存済みの「統括に整理を依頼」、作業の型の札、依頼の無い作業の「評価・任せる段階・依頼」（コードとデータは残す）。チャット 1 本だけでタブの無い作業は、押すとそのチャットが開く。不具合：作業の状態を変えたら closed_at もそろえる（updateWork・manager-folders）、作業の一覧を読み込む前に「作業はまだありません」と出ていた、作業の画面の TaskMaster のタスクから「判断：」「【待ち」を外した。設定の追加 0 個。
  * v1.155.1（2026-12-02 開発部・Naoki「保存した作業が 0 タブで保存される」・直す案に OK 15:09）：パネルの「保存済み」に、タブを保存していない作業（チャットが manager__work で立てただけのもの）を出さない（manager-page の savedHtml）。findOrCreateWork を全部の分野から同じ名前で探す形にし、別の分野のチャットが同じ名前の作業をもう 1 つ作って片方が 0 タブで残るのを止めた（同じ分野のものを先に使う）。
@@ -784,7 +785,8 @@ import { registerAnkenTools } from "./tools-anken.js";
 import { registerXbunsekiTools } from "./tools-xbunseki.js";
 import { registerAiLogTools } from "./tools-ai-log.js";
 import { runAllWaiting } from "./manager-run.js";
-import { sleepStaleChats } from "./manager-store.js";
+import { sleepStaleChats, closeLongAsleep, completeIdleWorks } from "./manager-store.js";
+import { KAIZEN_WORK } from "./manager-kaizen.js";
 import { syncFromTaskmaster } from "./manager-folders.js";
 import { runKaizen } from "./manager-kaizen.js";
 import { registerManagerTools } from "./tools-manager.js";
@@ -1478,7 +1480,9 @@ export default {
           const kz = await runKaizen(env).catch((e) => ({ ran: false, reason: String((e as Error)?.message || e).slice(0, 120) })); // v1.142.0：週 1 回の改善係
           const tmSync = await syncFromTaskmaster(env).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 120) })); // v1.138.0：TaskMaster の期日・重要度・完了を作業へ
           const slept = await sleepStaleChats(env).catch(() => -1); // v1.151.0：3 日触っていないチャットを寝かせ中へ
-          return { count: t.added + t.done + (n.wrote ? 1 : 0) + q.fired, detail: `寝かせ中へ ${slept}／判断のタスク 立てた ${t.added}・済み ${t.done}・失敗 ${t.errors}／NotebookLM：${n.message}／依頼 動かした ${q.fired}・失敗 ${q.errors}／改善係 ${kz.ran ? "出した" : kz.reason}／TaskMaster ${"error" in tmSync ? "読めない：" + tmSync.error : `写した ${tmSync.updated}・完了 ${tmSync.done}`}` };
+          const closedN = await closeLongAsleep(env).catch(() => -1); // v1.157.0：14 日寝かせ中のチャットを閉じる（触ると戻る）
+          const idle = await completeIdleWorks(env, ["受け箱", KAIZEN_WORK]).catch(() => -1); // v1.157.0：中のチャットが全部閉じた作業を完了に
+          return { count: t.added + t.done + (n.wrote ? 1 : 0) + q.fired, detail: `寝かせ中へ ${slept}／自動で閉じた ${closedN}／自動で完了 ${idle}／判断のタスク 立てた ${t.added}・済み ${t.done}・失敗 ${t.errors}／NotebookLM：${n.message}／依頼 動かした ${q.fired}・失敗 ${q.errors}／改善係 ${kz.ran ? "出した" : kz.reason}／TaskMaster ${"error" in tmSync ? "読めない：" + tmSync.error : `写した ${tmSync.updated}・完了 ${tmSync.done}`}` };
         })
       );
       // 2026-10-07（v1.1.0）：会員管理くんの自動写像（handleAutoMappingCron）を止めた。

@@ -454,6 +454,14 @@ export function decideRows(rows: Row[], now: number): Array<Row & { since: strin
 export function badgeCount(rows: Row[], now: number): number {
   return rows.filter((r) => needsYou(r, now)).length;
 }
+/** v1.157.0（2026-12-02 Naoki「進めて」15:45）：14 日触っていない寝かせ中のチャットは自動で閉じる（触ると戻る） */
+export const CLOSE_AFTER_MS = 14 * 86400_000;
+/** v1.157.0：自動で完了にしてよい作業か。中にチャットがあり全部閉じた・タブを保存していない・受け箱や改善係ではない */
+export function workIdle(w: Row, chatStates: string[], keep: string[] = []): boolean {
+  if (w.state !== "進行中" || keep.includes(String(w.name ?? ""))) return false;
+  if (Array.isArray(w.tabs) && w.tabs.length) return false;
+  return chatStates.length > 0 && chatStates.every((s) => s === "閉じた");
+}
 /** v1.151.0：3 日触っていない「進行中」のチャットは寝かせ中へ（触ると戻る） */
 export const SLEEP_AFTER_MS = 3 * 86400_000;
 

@@ -267,3 +267,7 @@ create table if not exists public.mk_busy (url text primary key, service text no
 alter table public.mk_busy enable row level security;
 alter table public.mk_pins add column if not exists turn int;
 alter table public.mk_pins add column if not exists turn_key text;
+
+-- v1.157.0（2026-12-02 自動の片づけ・Supabase に入れ済み：manager_kun_auto_tidy）
+alter table public.mk_chats add column if not exists auto_closed_at timestamptz;
+alter table public.mk_works add column if not exists auto_closed_at timestamptz;
