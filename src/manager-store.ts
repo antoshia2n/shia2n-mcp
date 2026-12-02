@@ -413,10 +413,13 @@ export async function worksWithChats(env: SbEnv, opt: { all?: boolean; area?: st
 
 /** 同じ分野の開いている作業から、名前の形が同じものを探す。無ければ作る */
 export async function findOrCreateWork(env: SbEnv, name: string, area: string | null): Promise<{ work: Row; created: boolean }> {
-  const q = [`select=${WORK_COLS}`, `state=eq.${enc("進行中")}`, "order=touched_at.desc", "limit=500", area ? `area=eq.${enc(area)}` : "area=is.null"];
+  // v1.155.1（2026-12-02 Naoki「保存した作業が 0 タブ」）：前は同じ分野の中だけで探していたので、別の分野のチャットが同じ名前の作業をもう 1 つ作り、
+  // タブは片方（openWorkNamed が選ぶ最近触った方）にだけ入って、もう片方が 0 タブで残っていた。全部の分野から探し、同じ分野のものを先に使う
+  const q = [`select=${WORK_COLS}`, `state=eq.${enc("進行中")}`, "order=touched_at.desc", "limit=500"];
   const open: Row[] = (await sb(env, `mk_works?${q.join("&")}`)) || [];
   const k = workKey(name);
-  const hit = open.find((w) => workKey(w.name) === k);
+  const same = open.filter((w) => workKey(w.name) === k);
+  const hit = same.find((w) => (w.area ?? null) === (area ?? null)) ?? same[0];
   if (hit) return { work: hit, created: false };
   const rows = await sb(env, `mk_works?select=${WORK_COLS}`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ name, area }) });
   if (!rows?.[0]) throw new ManagerError("not_written", "作業の行が返ってきませんでした");
