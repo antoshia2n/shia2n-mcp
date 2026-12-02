@@ -6,7 +6,7 @@
  * 表と関数を作る SQL は sql/manager.sql（ブラウザからは読めない・管理者キーだけ）。
  */
 import type { Env } from "./index.js";
-import { chatPageOf, flatText, pinKeys, extMayWriteArea, workKey, groupName, markerNo, mergeTurns, parseChatRef, pickChats, rankPins, titleWords, transcriptOf as joinTurns, nextTurn, workProgress, SLEEP_AFTER_MS, type CaptureCheck, type Turn, type TabRow } from "./manager-core.js";
+import { chatPageOf, flatText, pinKeys, extMayWriteArea, workKey, groupName, markerNo, mergeTurns, parseChatRef, pickChats, rankPins, titleWords, transcriptOf as joinTurns, nextTurn, workProgress, SLEEP_AFTER_MS, CLOSE_AFTER_MS, workIdle, type CaptureCheck, type Turn, type TabRow } from "./manager-core.js";
 
 type Row = Record<string, any>;
 type SbEnv = Pick<Env, "SUPABASE_URL" | "SUPABASE_SERVICE_ROLE_KEY">;
@@ -15,7 +15,7 @@ export class ManagerError extends Error {
   constructor(public code: string, message: string, public extra: Record<string, unknown> = {}) { super(message); }
 }
 
-const CHAT_COLS = "no,name,ai,url,state,doing,role,surface,pin_count,created_at,touched_at,transcript_at,turns,service,tm_task_id,initiative_no,initiative_name,area,area_src,work_id,turn,turn_at,work:mk_works(id,name,state)";
+const CHAT_COLS = "auto_closed_at,no,name,ai,url,state,doing,role,surface,pin_count,created_at,touched_at,transcript_at,turns,service,tm_task_id,initiative_no,initiative_name,area,area_src,work_id,turn,turn_at,work:mk_works(id,name,state)";
 const PIN_INDEX_COLS = "id,chat_no,n,title,created_at";
 const PICK_POOL = 500; // 名前で選ぶときに見る、最後に触った順のチャットの数
 
@@ -113,11 +113,48 @@ export async function updateChat(env: SbEnv, no: number, patch: Record<string, u
   });
   if (!rows?.[0]) throw new ManagerError("chat_not_found", `チャット ${no} はありません`);
   // v1.151.0：寝かせ中のチャットは、触ったら（読んだ・書いた・直した）進行中へ戻す。状態を自分で決めたときは戻さない
-  if (patch.state === undefined && rows[0].state === "寝かせ中") {
-    const w = await sb(env, `mk_chats?no=eq.${no}&select=${CHAT_COLS}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ state: "進行中" }) });
+  // v1.157.0：自動で閉じたチャットも同じく戻す（自分で閉じたものは戻さない）。状態を自分で決めたら自動の印は消す
+  if (patch.state === undefined && (rows[0].state === "寝かせ中" || rows[0].state === "閉じた" && rows[0].auto_closed_at)) return wakeChat(env, rows[0]);
+  if (patch.state !== undefined && rows[0].auto_closed_at) {
+    const w = await sb(env, `mk_chats?no=eq.${no}&select=${CHAT_COLS}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ auto_closed_at: null }) });
     if (w?.[0]) return w[0];
   }
   return rows[0];
+}
+
+/** v1.157.0：チャットを進行中へ戻す。自動で完了にした作業に入っていれば、その作業も進行中へ戻す（TaskMaster のタスクも未完了へ） */
+export async function wakeChat(env: SbEnv, c: Row): Promise<Row> {
+  const w = await sb(env, `mk_chats?no=eq.${c.no}&select=${CHAT_COLS}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ state: "進行中", auto_closed_at: null }) });
+  if (c.work_id) {
+    const ws: Row[] = (await sb(env, `mk_works?id=eq.${c.work_id}&state=eq.${enc("済み")}&auto_closed_at=not.is.null&select=id`)) || [];
+    if (ws.length) {
+      const back = await updateWork(env, Number(c.work_id), { state: "進行中" });
+      try { const { syncWorkDone } = await import("./manager-folders.js"); await syncWorkDone(env as any, back); } catch {}
+    }
+  }
+  return w?.[0] ?? c;
+}
+
+/** v1.157.0：14 日触っていない寝かせ中のチャットを閉じる（自動の印を付ける・触ると戻る）。閉じた数を返す */
+export async function closeLongAsleep(env: SbEnv, now = Date.now()): Promise<number> {
+  const before = new Date(now - CLOSE_AFTER_MS).toISOString();
+  const rows = await sb(env, `mk_chats?state=eq.${enc("寝かせ中")}&touched_at=lt.${enc(before)}&select=no`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ state: "閉じた", auto_closed_at: new Date(now).toISOString() }) });
+  return Array.isArray(rows) ? rows.length : 0;
+}
+
+/** v1.157.0：中のチャットが全部閉じた作業を完了にする（タブを保存した作業・受け箱・改善係は除く。TaskMaster のタスクも完了に）。完了にした数を返す */
+export async function completeIdleWorks(env: SbEnv, keep: string[]): Promise<number> {
+  const works: Row[] = (await sb(env, `mk_works?state=eq.${enc("進行中")}&select=id,name,state,tabs,tm_task_id&limit=500`)) || [];
+  if (!works.length) return 0;
+  const chats: Row[] = (await sb(env, `mk_chats?work_id=in.(${works.map((w) => Number(w.id)).join(",")})&select=work_id,state&limit=5000`)) || [];
+  let n = 0;
+  for (const w of works) {
+    if (!workIdle(w, chats.filter((c) => Number(c.work_id) === Number(w.id)).map((c) => String(c.state)), keep)) continue;
+    const done = await updateWork(env, Number(w.id), { state: "済み", auto_closed_at: new Date().toISOString() });
+    try { const { syncWorkDone } = await import("./manager-folders.js"); await syncWorkDone(env as any, done); } catch {}
+    n++;
+  }
+  return n;
 }
 
 /** v1.151.0：3 日触っていない「進行中」のチャットを寝かせ中へ。判断待ちは下げない。戻した数を返す */
@@ -449,6 +486,7 @@ export async function attachWorkId(env: SbEnv, chatNo: number, workId: number | 
 export async function updateWork(env: SbEnv, id: number, patch: Record<string, unknown>): Promise<Row> {
   // v1.156.0：状態を変えるときは closed_at もそろえる（前はチャットの側から済みにすると closed_at が空のままで、アーカイブの並びが狂っていた）
   if (patch.state !== undefined && patch.closed_at === undefined) patch = { ...patch, closed_at: patch.state === "進行中" ? null : new Date().toISOString() };
+  if (patch.state !== undefined && patch.auto_closed_at === undefined) patch = { ...patch, auto_closed_at: null }; // v1.157.0：状態を決め直したら自動の印は消す
   const rows = await sb(env, `mk_works?id=eq.${id}&select=${WORK_COLS}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...patch, touched_at: new Date().toISOString() }) });
   if (!rows?.[0]) throw new ManagerError("work_not_found", `作業 ${id} はありません`);
   return rows[0];
@@ -517,10 +555,11 @@ export async function openWorkNamed(env: SbEnv, name: string): Promise<Row | nul
 
 /** 拡張からの合図：AI が書き始めた／Naoki がそのタブを見た。台帳に無いチャットは何もしない */
 export async function setTurnByUrl(env: SbEnv, url: string, kind: "AI" | "seen"): Promise<Row | null> {
-  const c = await chatByUrl(env, url);
+  let c = await chatByUrl(env, url);
   if (!c) return null;
   const turn = kind === "AI" ? "AI" : c.turn === "新着" ? "Naoki" : null;
-  const wake = kind === "AI" && c.state === "寝かせ中"; // v1.151.0：AI が答え始めたら寝かせ中から戻す
+  const wake = kind === "AI" && (c.state === "寝かせ中" || c.state === "閉じた" && !!c.auto_closed_at); // v1.151.0：AI が答え始めたら寝かせ中から戻す（v1.157.0：自動で閉じたものも）
+  if (wake) { const back = await wakeChat(env, c); if (!turn || turn === back.turn) return back; c = back; }
   if ((!turn || turn === c.turn) && !wake) return c;
   const rows = await sb(env, `mk_chats?no=eq.${c.no}&select=${CHAT_COLS}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...(turn && turn !== c.turn ? { turn, turn_at: new Date().toISOString() } : {}), ...(wake ? { state: "進行中", touched_at: new Date().toISOString() } : {}) }) });
   return rows?.[0] ?? c;
