@@ -28,6 +28,7 @@ async function sb(env: Env, path: string, init: RequestInit = {}): Promise<any> 
   return text ? JSON.parse(text) : null;
 }
 async function patchWork(env: Env, id: number, patch: Record<string, unknown>): Promise<Row> {
+  if (patch.state !== undefined && patch.closed_at === undefined) patch = { ...patch, closed_at: patch.state === "進行中" ? null : new Date().toISOString() }; // v1.156.0
   const rows = await sb(env, `mk_works?id=eq.${id}&select=*`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...patch, touched_at: new Date().toISOString() }) });
   if (!rows?.[0]) throw new ManagerError("work_not_found", `作業 ${id} はありません`);
   return rows[0];

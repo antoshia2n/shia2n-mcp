@@ -5,7 +5,7 @@ import { censusOut, latestCensus, setPlan } from "./manager-census.js";
 import { z } from "zod";
 import { asMcpTextResult } from "./app-client.js";
 import type { Env } from "./index.js";
-import { STATES, workKey, areaName, linkUrl, normWorkState, workName, checkDone, checkPin, checkUpdate, chatOut, jstShort, normState, parseChatRef, parsePinRef, pickChats, pinNo, pinOut } from "./manager-core.js";
+import { STATES, workKey, areaName, linkUrl, normWorkState, workName, checkDone, checkPin, checkUpdate, chatOut, jstShort, normState, parseChatRef, parsePinRef, pickChats, pinNo, pinOut, DECIDE_STALE_MS } from "./manager-core.js";
 import { ManagerError, worksWithChats, addDone, addPin, attachWork, updateWork, workById, chatsByNos, lastPinTitles, listChats, pinFull, pinIndex, pinsByTitle, resolveChat, search, stateCounts, updateChat } from "./manager-store.js";
 import { initiativePatch, sessionsFor, syncDecisionTask } from "./manager-links.js";
 import { reportRequest, requestOut, requestsByState, submitRequest, workOfChat } from "./manager-run.js";
@@ -191,7 +191,7 @@ export function registerManagerTools(server: McpServer, env: Env): void {
   // ─── 5. manager__waiting ─────────────────────────────────────────
   server.tool(
     "manager__waiting",
-    "判断待ちのチャットの一覧と、Naoki がまだ評価していない作業の一覧（読むだけ）。統括が起動したときに最初に読む。各行に、何を決めてほしいか（何をしているか）・住所・最後のピンの題が付く。古く待たせているものが上。評価待ち は、済んだ依頼か、型の付いた完了した作業で、クオリティと仕組みの評価がまだのもの（作業ごと・型つき・古い順）。統括は件数を Naoki に知らせ、住所を開いて評価してもらう。戻り値: { ok: true, 件数, 一覧: [{ 番号, 名前, AI, 何をしているか, 住所, 最後に触った, 最後のピン? }], 評価待ちの件数, 評価待ち: [{ 作業番号, 作業, 型, フォルダ, 待っている数, 依頼: [{ 番号, 題, 済んだ }], 作業ごと評価, 待ちはじめ, 住所 }], 状態ごと }／失敗 { ok: false, message }。",
+    "判断待ちのチャットの一覧と、Naoki がまだ評価していない作業の一覧（読むだけ）。統括が起動したときに最初に読む。各行に、何を決めてほしいか（何をしているか）・住所・最後のピンの題が付く。古く待たせているものが上。48 時間を超えて止まっている判断待ちがあれば 48時間を超えた判断待ち と 返事に書くこと が付くので、そのとおり Naoki に先に知らせる。評価待ち は、済んだ依頼か、型の付いた完了した作業で、クオリティと仕組みの評価がまだのもの（作業ごと・型つき・古い順）。統括は件数を Naoki に知らせ、住所を開いて評価してもらう。戻り値: { ok: true, 件数, 一覧: [{ 番号, 名前, AI, 何をしているか, 住所, 最後に触った, 最後のピン? }], 評価待ちの件数, 評価待ち: [{ 作業番号, 作業, 型, フォルダ, 待っている数, 依頼: [{ 番号, 題, 済んだ }], 作業ごと評価, 待ちはじめ, 住所 }], 状態ごと }／失敗 { ok: false, message }。",
     {},
     async () => {
       try {
@@ -200,8 +200,12 @@ export function registerManagerTools(server: McpServer, env: Env): void {
         const counts = await stateCounts(env);
         const oks = await requestsByState(env, ["OK待ち"]).catch(() => []);
         const ps = await pendingScores(env).catch(() => []);
+        // v1.156.0（2026-12-02 Naoki OK）：48 時間を超えて止まっている判断待ち。統括は朝いちばんに Naoki へ知らせる
+        const now = Date.now();
+        const stale = rows.filter((r) => { const t = Date.parse(String(r.touched_at ?? "")); return Number.isFinite(t) && now - t > DECIDE_STALE_MS; });
         return asMcpTextResult({
           ok: true, 件数: rows.length,
+          ...(stale.length ? { "48時間を超えた判断待ち": stale.map((r) => ({ 番号: Number(r.no), 名前: String(r.name ?? ""), 何をしているか: r.doing ?? null, 住所: r.url ?? null, 最後に触った: jstShort(r.touched_at) })), 返事に書くこと: `判断待ちが 48 時間を超えて ${stale.length} 件止まっています。Naoki に、決めるか・寝かせるか・閉じるかを先に聞いてください` } : {}),
           ...(oks.length ? { OK待ちの依頼: oks.map((x) => ({ 番号: Number(x.req.id), 作業: x.work?.name ?? "", 題: x.req.title, 住所: `https://manager.shia2n.jp/#r${x.req.id}` })) } : {}),
           一覧: rows.map((r) => { const o = chatOut(r); const lp = last[Number(r.no)]; return { 番号: o.番号, 名前: o.名前, AI: o.AI, 何をしているか: o.何をしているか, 住所: o.住所, 最後に触った: o.最後に触った, ...(lp ? { 最後のピン: `${r.no}#${lp.n} ${lp.title}` } : {}) }; }),
           評価待ちの件数: ps.reduce((a, x) => a + x.reqs.length + (x.whole ? 1 : 0), 0),

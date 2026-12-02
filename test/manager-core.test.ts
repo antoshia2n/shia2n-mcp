@@ -337,3 +337,21 @@ test("needsYou と workProgress：要対応は判断待ちと 24 時間以内の
   ], []);
   assert.equal(p.要対応, 2); assert.equal(p.返事待ち, 1);
 });
+
+// v1.156.0：決めること（判断待ち と 24 時間以内に返事が来たもの・待たせている長い順・48 時間超えは古い）
+import { decideRows } from "../src/manager-core.js";
+test("decideRows：判断待ちと新しい返事だけを古い順に・48時間超えに印", () => {
+  const now = Date.parse("2026-12-02T06:00:00Z");
+  const rows = [
+    { no: 1, state: "判断待ち", touched_at: "2026-11-26T06:00:00Z", turn: null, turn_at: null },
+    { no: 2, state: "進行中", turn: "新着", turn_at: "2026-12-02T05:00:00Z", touched_at: "2026-12-02T05:00:00Z" },
+    { no: 3, state: "進行中", turn: "新着", turn_at: "2026-11-30T05:00:00Z" },
+    { no: 4, state: "進行中", turn: "Naoki", turn_at: "2026-12-02T05:30:00Z" },
+    { no: 5, state: "寝かせ中", turn: "新着", turn_at: "2026-12-02T05:30:00Z" },
+    { no: 6, state: "判断待ち", touched_at: "2026-12-02T04:00:00Z" },
+  ];
+  const out = decideRows(rows as any, now);
+  assert.deepEqual(out.map((r) => r.no), [1, 6, 2]);
+  assert.equal(out[0].stale, true);
+  assert.equal(out[1].stale, false);
+});

@@ -440,6 +440,17 @@ export function needsYou(r: Row, now: number): boolean {
   const t = r.turn_at ? Date.parse(String(r.turn_at)) : NaN;
   return Number.isFinite(t) && now - t <= BADGE_NEW_MS;
 }
+/**
+ * v1.156.0（2026-12-02 Naoki OK 15:22「最初の画面を Naoki が決めることだけに」）：決めることの一覧。
+ * 判断待ち（何日たっても出す）と、24 時間以内に返事が来てまだ見ていないもの（needsYou と同じ決め）だけ。待たせている長い順。
+ * 待ちはじめは、判断待ちは最後に触った時刻（AI が判断待ちにした時）、返事が来たは番が変わった時刻。48 時間を超えたら 古い。
+ */
+export const DECIDE_STALE_MS = 48 * 3600_000;
+export function decideRows(rows: Row[], now: number): Array<Row & { since: string | null; stale: boolean }> {
+  return rows.filter((r) => needsYou(r, now))
+    .map((r) => { const since = r.state === "判断待ち" ? (r.touched_at ?? r.turn_at ?? null) : (r.turn_at ?? null); const t = since ? Date.parse(String(since)) : NaN; return { ...r, since: since ? String(since) : null, stale: Number.isFinite(t) && now - t > DECIDE_STALE_MS }; })
+    .sort((a, b) => String(a.since ?? "~").localeCompare(String(b.since ?? "~")));
+}
 export function badgeCount(rows: Row[], now: number): number {
   return rows.filter((r) => needsYou(r, now)).length;
 }
