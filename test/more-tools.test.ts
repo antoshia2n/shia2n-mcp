@@ -39,6 +39,12 @@ test("more__call は奥の道具を本物の引数の確かめを通して呼ぶ
   assert.equal(none.近い道具[0], "anken__search");
 });
 
+test("一覧から外した道具も、名前で直接呼べば今までどおり動く（前の一覧を覚えたチャット・予約タスクのため）", async () => {
+  const { client } = await setup();
+  assert.equal(text(await client.callTool({ name: "anken__search", arguments: { q: "LP" } })), "hit:LP:-");
+  assert.equal(text(await client.callTool({ name: "slides__put_image", arguments: { no: 1 } })), "img:1");
+});
+
 test("more__find は奥の道具だけを探し、少なければ引数の形も返す", async () => {
   const { client } = await setup();
   const r = JSON.parse(text(await client.callTool({ name: "more__find", arguments: { query: "案件" } })));
