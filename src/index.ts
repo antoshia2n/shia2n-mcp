@@ -553,6 +553,7 @@
  * v1.150.0（2026-11-23 開発部・Naoki OK 17:57）：TaskMaster の「先延ばし」に合わせた。taskmaster__list_tasks が先延ばしの回数（postponed）と直近 10 回の履歴（postpones）を返す。繰り返しの次の回は、先延ばしする前の日付（repeatFrom）から数え、ずらした日より後にする（画面の nextRepeatDates と同じ）。次の回に先延ばしの記録を持ち越さない。
  * v1.149.0（2026-11-23 開発部・Naoki OK 17:04）：マネージャーくんの 15・45 分ごとの TaskMaster の写し（syncFromTaskmaster）を、結んだタスクだけ id で読む形に。それまでは毎回未完了のタスクを全部（193 件）読み、1 日約 9,300 回。同じ日の 16 時台に Firestore の無料枠（1 日 5 万回の読み）を使い切り、ログインと TaskMaster が止まった。
  * v1.152.0（2026-11-27 開発部・ブレインくん AI の候補 2便目・Naoki OK 12:57）：brain__suggest（Claude がノートを読んで出したキーワード・パターン・タスクの候補をブレインくんの「AI の候補」br_ai に入れる。ノートは作らない。候補箱に同じ種類・同じ題がある（捨てたものも含む）・同じ題のノートがあるものは入れない）と brain__send_tasks（Naoki が画面で「TaskMaster へ入れる」を押したタスクを TaskMaster へ送り、送った印 sent を付ける。元のノートへのリンクつき）を足した。11/21 の「AI の抜き出しはしない」は「候補を出すだけで、決めるのは Naoki」に置き換え。計算は src/brain-core.ts の planSuggestions、試験は test/brain-core.test.ts。表 br_ai は brain-kun の schema.sql（PR #9）。新しい鍵は 0 個。
+ * v1.158.0（2026-12-03 開発部・統括の依頼 台帳 #191・作る前の 1 枚に Naoki「OK」11:11）：奥の口。Claude の入口（/mcp）の道具の一覧を、毎日使う ai_log・manager・haAku・taskmaster・content_os・github と奥の口 more__find・more__call だけにした（238 本 → 63 本）。ほかの道具は登録したまま一覧に出さない印（SDK の disable）を付け、more__find（言葉・アプリ・名前で絞って説明と引数を返す・3 本以下なら全文）と more__call（名前と引数で呼ぶ・引数の確かめと実行は SDK の本物の処理）から使う。道具の中身・名前・GPT の入口は変えていない。背景：新しいチャットは道具の一覧をやりとりのたびに読み直し、コンテンツ担当の実測で使った量の 69% がその読み直しだった。計算は src/more-core.ts、口は src/tools-more.ts、試験は test/more-core.test.ts と test/more-tools.test.ts。設定の追加 0 個。
  * v1.157.0（2026-12-02 開発部・Naoki「進めて」15:45）：マネージャーくんの自動の片づけ。15・45 分の枠で、14 日触っていない寝かせ中のチャットを閉じる（auto_closed_at の印・触るか AI が答え始めると進行中へ戻る）、中のチャットが全部閉じた作業を完了にする（タブを保存した作業・受け箱・改善係は除く・TaskMaster のタスクも完了に・auto_closed_at の印）。自動で完了にした作業は、中のチャットが戻ると作業も進行中へ戻す（タスクも未完了へ）。状態を手で決め直したら印は消す。中身は manager-core の CLOSE_AFTER_MS・workIdle（試験は test/manager-core.test.ts）と manager-store の closeLongAsleep・completeIdleWorks・wakeChat。Supabase は manager_kun_auto_tidy（mk_chats・mk_works に auto_closed_at）。設定の追加 0 個。
  * v1.156.1（2026-12-02 開発部・Naoki「一旦止めるとかの判断はどうしたら」15:35）：「決める」の行に 寝かせる・閉じる のボタン（その場で状態を変え、6 秒は元に戻せる。判断待ちなら TaskMaster の「判断：」も済みに）。読み口は今までの POST update。設定の追加 0 個。
  * v1.156.0（2026-12-02 開発部・Naoki「理想と作業効率の目線で最適化」→ 作る前の 1 枚に OK 15:22）：マネージャーくんの最初の画面を「決める」に（本体・パネルとも。判断待ちと 24 時間以内に返事が来たチャットだけ・待たせている長い順・48 時間超えは赤・「開く」でそのチャットへ）。読み口 GET /manager/api/decide（manager-core の decideRows・試験は test/manager-core.test.ts）。manager__waiting に 48時間を超えた判断待ち と 返事に書くこと（統括が朝いちばんに Naoki へ知らせる）。「Naoki の番（返事待ち）」の印をやめた。使っていない仕組みを画面から畳む：保存済みの「統括に整理を依頼」、作業の型の札、依頼の無い作業の「評価・任せる段階・依頼」（コードとデータは残す）。チャット 1 本だけでタブの無い作業は、押すとそのチャットが開く。不具合：作業の状態を変えたら closed_at もそろえる（updateWork・manager-folders）、作業の一覧を読み込む前に「作業はまだありません」と出ていた、作業の画面の TaskMaster のタスクから「判断：」「【待ち」を外した。設定の追加 0 個。
@@ -795,6 +796,7 @@ import { handleManager, MANAGER_PATH } from "./manager-http.js";
 import { exportNotebook, syncAllDecisionTasks } from "./manager-links.js";
 import { registerSkillsTools } from "./tools-skills.js";
 import { registerMcpAuthTools } from "./tools-mcp-auth.js";
+import { registerMoreTools } from "./tools-more.js"; // v1.158.0：奥の口
 import { handleLineWebhook, cleanupLineInbox } from "./line-inbox.js";
 
 export interface Env {
@@ -983,6 +985,8 @@ function createMcpServer(env: Env): McpServer {
   registerBrainTools(server, env); // v1.130.0：ブレインくん（読む・探す・整える候補。読むだけ）
   registerSkillsTools(server, env); // v1.101.0：スキルの正本を確かめる口
   registerMcpAuthTools(server, env);
+  // v1.158.0：奥の口。毎日は使わない道具を一覧から外し、more__find・more__call から呼ぶ。必ず最後に置く（後から足した道具は一覧に残るため）
+  registerMoreTools(server);
   return server;
 }
 
