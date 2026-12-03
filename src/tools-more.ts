@@ -4,8 +4,10 @@
  * 奥の口。Claude の入口（/mcp）で、毎日は使わない道具を一覧から外し、要るときだけ取りに行く形にする。
  * 新しいチャットは道具の一覧（説明と引数）をやりとりのたびに読み直すため、一覧が長いほど使える量が減る。
  *
- * - 道具は今までどおり全部 server に登録する。そのあと registerMoreTools が、一覧に残す道具（more-core の FRONT_PREFIXES）
- *   以外を「一覧に出さない」印（SDK の disable）にする。道具の中身・名前は変えない。
+ * - 道具は今までどおり全部 server に登録する。そのあと registerMoreTools が、道具の一覧（tools/list）の返事から、
+ *   一覧に残す道具（more-core の FRONT_PREFIXES）以外を外す。道具の中身・名前は変えない。
+ * - 一覧から外した道具も、名前で直接呼べば今までどおり動く（v1.158.1）。前の一覧を覚えたままのチャットや、
+ *   道具の名前を書いた予約タスクを止めないため。v1.158.0 は SDK の disable を使い、直接呼ぶと「disabled」で断っていた。
  * - more__find：言葉・アプリ・名前で絞って、奥の道具の説明と引数を返す。
  * - more__call：奥の道具を名前と引数で呼ぶ。引数の確かめと実行は SDK の本物の処理（validateToolInput・executeToolHandler）を通す。
  * - GPT の入口（/content/mcp・/anken/mcp）には入れない（そもそも道具が少ない）。
@@ -23,7 +25,6 @@ type Registered = {
   description?: string;
   inputSchema?: unknown;
   enabled: boolean;
-  disable: () => void;
   handler: unknown;
 };
 
@@ -45,19 +46,12 @@ function schemaOf(t: Registered): ToolInfo["schema"] {
 /** 奥にある道具（一覧に出していないもの）の説明と引数 */
 export function backTools(server: McpServer): ToolInfo[] {
   return Object.entries(registry(server))
-    .filter(([name, t]) => !t.enabled && !isFront(name))
+    .filter(([name, t]) => t.enabled && !isFront(name))
     .map(([name, t]) => ({ name, description: t.description ?? "", schema: schemaOf(t) }));
 }
 
 export function registerMoreTools(server: McpServer): { front: number; back: number } {
   const reg = registry(server);
-  let back = 0;
-  for (const [name, t] of Object.entries(reg)) {
-    if (!isFront(name) && t.enabled) {
-      t.disable();
-      back++;
-    }
-  }
 
   server.tool(
     "more__find",
@@ -94,6 +88,16 @@ export function registerMoreTools(server: McpServer): { front: number; back: num
     }
   );
 
-  const front = Object.values(reg).filter((t) => t.enabled).length;
-  return { front, back };
+  // 道具の一覧の返事から奥の道具を外す（SDK が作った返事をそのまま使い、並びと形は変えない）
+  const handlers: Map<string, (req: unknown, extra: unknown) => Promise<any>> | undefined = (server.server as any)._requestHandlers;
+  const list = handlers?.get("tools/list");
+  if (!handlers || !list) throw new Error("more: SDK の道具の一覧の口（tools/list）が見つかりません。SDK の版を確かめてください。");
+  handlers.set("tools/list", async (req, extra) => {
+    const r = await list(req, extra);
+    return { ...r, tools: (r?.tools ?? []).filter((t: { name: string }) => isFront(t.name)) };
+  });
+
+  const names = Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
+  const front = names.filter(isFront).length;
+  return { front, back: names.length - front };
 }
