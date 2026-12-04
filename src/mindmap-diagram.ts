@@ -14,7 +14,7 @@
  *
  * Claude は文章（下の「図の書き方」）で書く。書き直しのとき、
  *   ・Naoki が動かした場所は、同じ id の物には残す
- *   ・Naoki が直した字は、Claude が同じ物の字を前と同じまま渡したときは残す（Claude が字を変えたときは Claude の字にする）
+ *   ・Naoki が直した字は、Claude が同じ物の字を前と同じまま渡したとき（前の Claude の字か、get_diagram が返した Naoki の字のまま）は残す（Claude が字を変えたときは Claude の字にする）
  */
 
 export const DG_KINDS = ["rect", "diamond", "pill", "cyl", "note", "text", "group"] as const;
@@ -199,11 +199,12 @@ export function mergeDiagram(prev: Diagram | undefined, next: Diagram, keepPosit
   const pi = new Map(prev.items.map((i) => [i.id, i])); const pe = new Map(prev.edges.map((e) => [e.id, e]));
   for (const i of d.items) {
     const o = pi.get(i.id); if (!o || !o.ed) continue;
-    if (i.t === (o.t0 ?? "")) { i.t = o.t; i.ed = true; i.t0 = o.t0 ?? ""; kept.push(i.id); } else overwritten.push(i.id);
+    /* 前と同じ Claude の字（t0）か、get_diagram が返した Naoki の字そのまま（t）なら、Naoki の字と直した印を残す */
+    if (i.t === (o.t0 ?? "") || i.t === o.t) { i.t = o.t; i.ed = true; i.t0 = o.t0 ?? ""; kept.push(i.id); } else overwritten.push(i.id);
   }
   for (const e of d.edges) {
     const o = pe.get(e.id); if (!o || !o.ed) continue;
-    if ((e.t ?? "") === (o.t0 ?? "")) { if (o.t) e.t = o.t; else delete e.t; e.ed = true; e.t0 = o.t0 ?? ""; kept.push(e.id); } else overwritten.push(e.id);
+    if ((e.t ?? "") === (o.t0 ?? "") || (e.t ?? "") === (o.t ?? "")) { if (o.t) e.t = o.t; else delete e.t; e.ed = true; e.t0 = o.t0 ?? ""; kept.push(e.id); } else overwritten.push(e.id);
   }
   if (keepPositions) { const ids = new Set(d.items.map((i) => i.id)); for (const k of Object.keys(prev.pos || {})) if (ids.has(k)) d.pos[k] = prev.pos[k]; }
   return { diagram: d, kept, overwritten };

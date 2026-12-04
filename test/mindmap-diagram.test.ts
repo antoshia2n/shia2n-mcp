@@ -94,3 +94,12 @@ test("便 2：枝とつなぐ矢印（枝:id）を読み書きし、枝どうし
   assert.equal(out.length, 1);
   assert.deepEqual(d.edges.map((e) => e.a), ["n:nab12cd34"]);
 });
+
+test("便 2 の確かめ：get_diagram が返した Naoki の字のまま書き直しても、直した印は残る", () => {
+  const prev = normDiagram({ items: [{ id: "a", k: "rect", t: "Naoki の字", ed: true, t0: "Claude の字" }], edges: [{ a: "a", b: "n:nx", t: "Naoki 矢印", ed: true, t0: "" }] })!;
+  const again = parseDiagram(diagramToText(prev)); assert.ok(again.ok); if (!again.ok) return;
+  const m = mergeDiagram(prev, again.diagram);
+  assert.deepEqual(m.overwritten, []);
+  assert.deepEqual(m.diagram.items[0], { id: "a", k: "rect", t: "Naoki の字", ed: true, t0: "Claude の字" });
+  assert.equal(m.diagram.edges[0].ed, true);
+});
