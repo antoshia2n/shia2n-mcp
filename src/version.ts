@@ -11,4 +11,4 @@
  * 版を上げるときは、この 1 行だけを書き換える。
  * 何を変えたかは index.ts の先頭の履歴に足す。
  */
-export const APP_VERSION = "1.159.0"; // 2026-12-04 taskmaster__save_template（テンプレを Claude から作る・上書き）
+export const APP_VERSION = "1.160.0"; // 2026-12-04 voice__speak（台本の 1 文から声と長さ）

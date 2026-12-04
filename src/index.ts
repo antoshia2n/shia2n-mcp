@@ -553,6 +553,7 @@
  * v1.150.0（2026-11-23 開発部・Naoki OK 17:57）：TaskMaster の「先延ばし」に合わせた。taskmaster__list_tasks が先延ばしの回数（postponed）と直近 10 回の履歴（postpones）を返す。繰り返しの次の回は、先延ばしする前の日付（repeatFrom）から数え、ずらした日より後にする（画面の nextRepeatDates と同じ）。次の回に先延ばしの記録を持ち越さない。
  * v1.149.0（2026-11-23 開発部・Naoki OK 17:04）：マネージャーくんの 15・45 分ごとの TaskMaster の写し（syncFromTaskmaster）を、結んだタスクだけ id で読む形に。それまでは毎回未完了のタスクを全部（193 件）読み、1 日約 9,300 回。同じ日の 16 時台に Firestore の無料枠（1 日 5 万回の読み）を使い切り、ログインと TaskMaster が止まった。
  * v1.152.0（2026-11-27 開発部・ブレインくん AI の候補 2便目・Naoki OK 12:57）：brain__suggest（Claude がノートを読んで出したキーワード・パターン・タスクの候補をブレインくんの「AI の候補」br_ai に入れる。ノートは作らない。候補箱に同じ種類・同じ題がある（捨てたものも含む）・同じ題のノートがあるものは入れない）と brain__send_tasks（Naoki が画面で「TaskMaster へ入れる」を押したタスクを TaskMaster へ送り、送った印 sent を付ける。元のノートへのリンクつき）を足した。11/21 の「AI の抜き出しはしない」は「候補を出すだけで、決めるのは Naoki」に置き換え。計算は src/brain-core.ts の planSuggestions、試験は test/brain-core.test.ts。表 br_ai は brain-kun の schema.sql（PR #9）。新しい鍵は 0 個。
+ * v1.160.0（2026-12-04 開発部・統括の依頼「声を作る道具」台帳 #211・作る前の 1 枚に Naoki「OK」11:38・届く道に「足した」11:42）：voice__speak（台本の 1 文から声を作り、1 時間で切れる住所 https://voice.shia2n.jp/v/… と長さ（秒）を返す。音声はチャットへ流さない）。中身は Google Cloud Text-to-Speech の Chirp 3 HD（ja-JP・LINEAR16 の WAV・既存の FIREBASE_SA の鍵）。中身は voice.ts の ENGINES の 1 か所で、VOICE_ENGINE で替えられる（Gemini TTS・ElevenLabs はそこへ足す）。声は BACKUP_BUCKET の voice/ に置き、24 時間より古い声は次に作るときに消す。住所の署名は MCP_SERVER_SECRET の HMAC。voice.shia2n.jp では声の住所のほかは何も返さない（claude.ai の作業場の出口に足した宛先がこれだけのため）。一覧には出さず奥の口から。計算は src/voice-core.ts、試験は test/voice-core.test.ts。設定の追加：wrangler の routes に voice.shia2n.jp 1 つ（鍵は増えない）。Google Cloud で Text-to-Speech を有効にするのは Naoki の手。
  * v1.159.0（2026-12-04 開発部・統括の依頼 台帳 #205）：taskmaster__save_template を足した。TaskMaster のテンプレ（app_data/templates）を Claude から作る・上書きする（id を渡せば上書き・渡した欄だけ置き換え・subtasks は丸ごと）。消す道具は作らない（消すのは画面で）。新しい行は画面の makeTemplate と同じ欄をそろえ、同じ名前があれば作らずにその id を返す。時間帯（app_data/groups・先延ばしは除く）とプロジェクトは実在を確かめる。書くのは value の 1 欄だけで、読んだ時のままの文書（updateTime）にだけ書き、画面が同時に保存していたら読み直す（3 回まで）。触らない行と欄は読んだ Firestore の値のまま書き戻す。画面は行ごとの差分を最新の読み直しに混ぜて保存し onSnapshot で見張るので、外から足した行は画面に出て、画面の保存で消えない（taskmaster の src/sync/firestore.js saveRows・useAppData.js を読んで確かめた）。中身は src/taskmaster-template-save.ts、口は src/tools-taskmaster.ts、試験は test/taskmaster-template-save.test.ts。設定の追加 0 個。
  * v1.158.1（2026-12-03 開発部・v1.158.0 の直し）：一覧から外した道具も、名前で直接呼べば今までどおり動くようにした。1.158.0 は SDK の disable を使い、前の一覧を覚えたままのチャット（Claude の連携は一覧を覚えて使い回す）や、道具の名前を書いた予約タスクが直接呼ぶと「Tool … disabled」で断られていた（本番で recipes__list を直接呼んで確かめた）。disable をやめ、道具の一覧（tools/list）の返事から奥の道具を外す形にした。中身は src/tools-more.ts、試験は test/more-tools.test.ts。設定の追加 0 個。
  * v1.158.0（2026-12-03 開発部・統括の依頼 台帳 #191・作る前の 1 枚に Naoki「OK」11:11）：奥の口。Claude の入口（/mcp）の道具の一覧を、毎日使う ai_log・manager・haAku・taskmaster・content_os・github と奥の口 more__find・more__call だけにした（238 本 → 63 本）。ほかの道具は登録したまま一覧に出さない印（SDK の disable）を付け、more__find（言葉・アプリ・名前で絞って説明と引数を返す・3 本以下なら全文）と more__call（名前と引数で呼ぶ・引数の確かめと実行は SDK の本物の処理）から使う。道具の中身・名前・GPT の入口は変えていない。背景：新しいチャットは道具の一覧をやりとりのたびに読み直し、コンテンツ担当の実測で使った量の 69% がその読み直しだった。計算は src/more-core.ts、口は src/tools-more.ts、試験は test/more-core.test.ts と test/more-tools.test.ts。設定の追加 0 個。
@@ -799,6 +800,7 @@ import { exportNotebook, syncAllDecisionTasks } from "./manager-links.js";
 import { registerSkillsTools } from "./tools-skills.js";
 import { registerMcpAuthTools } from "./tools-mcp-auth.js";
 import { registerMoreTools } from "./tools-more.js"; // v1.158.0：奥の口
+import { registerVoiceTools, handleVoice, isVoiceHost } from "./voice.js"; // v1.160.0：声を作る道具
 import { handleLineWebhook, cleanupLineInbox } from "./line-inbox.js";
 
 export interface Env {
@@ -811,6 +813,8 @@ export interface Env {
   BACKUP_BUCKET: R2Bucket;
   // v1.155.0：マーケくんのファイル置き場（実績・メディアの画像を読むだけ）。wrangler.jsonc の r2_buckets で結び付ける
   MARKE_BUCKET?: R2Bucket;
+  // v1.160.0：声を作る中身（voice.ts の ENGINES の名前・省略は google）。wrangler.jsonc の vars で替える
+  VOICE_ENGINE?: string;
   // 2026-11-02：zoom-to-youtube の録画の一覧（ArchiveApi・RPC）。wrangler.jsonc の services で結び付ける
   ZOOM_ARCHIVE?: {
     list(opts?: { include_rows?: boolean }): Promise<unknown>;
@@ -987,6 +991,7 @@ function createMcpServer(env: Env): McpServer {
   registerBrainTools(server, env); // v1.130.0：ブレインくん（読む・探す・整える候補。読むだけ）
   registerSkillsTools(server, env); // v1.101.0：スキルの正本を確かめる口
   registerMcpAuthTools(server, env);
+  registerVoiceTools(server, env); // v1.160.0：声を作る道具（一覧には出さず奥の口から）
   // v1.158.0：奥の口。毎日は使わない道具を一覧から外し、more__find・more__call から呼ぶ。必ず最後に置く（後から足した道具は一覧に残るため）
   registerMoreTools(server);
   return server;
@@ -1090,6 +1095,11 @@ const oauthProvider = new OAuthProvider({
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    // v1.160.0：voice.shia2n.jp は声の住所だけ（作業場の出口に足した宛先なので、ほかの口はこの住所では開けない）
+    if (isVoiceHost(url.hostname)) {
+      return handleVoice(request, env);
+    }
 
     // Browser approval is independent from MCP OAuth and its AI-controlled tool args.
     // Handle OPTIONS here as well: strict origin rather than the gateway-wide CORS '*'.
