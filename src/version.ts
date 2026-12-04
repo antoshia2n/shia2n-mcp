@@ -11,4 +11,4 @@
  * 版を上げるときは、この 1 行だけを書き換える。
  * 何を変えたかは index.ts の先頭の履歴に足す。
  */
-export const APP_VERSION = "1.163.0"; // 2026-12-04 mindmap__put_diagram・get_diagram（思考整理くんの図）
+export const APP_VERSION = "1.164.0"; // 2026-12-04 図の矢印を枝とつなぐ（思考整理くんのマップと図の共存）

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parseDiagram, diagramToText, mergeDiagram, normDiagram, diagramText } from "../src/mindmap-diagram.ts";
+import { parseDiagram, diagramToText, mergeDiagram, normDiagram, diagramText, nodeRef, dropMissingBranches } from "../src/mindmap-diagram.ts";
 
 const SAMPLE = readFileSync(new URL("./fixtures/diagram-video-flow.txt", import.meta.url), "utf8");
 
@@ -74,4 +74,23 @@ test("形の確かめ：囲みの入れ子・無い囲み・同じ物への矢�
   assert.equal(d.edges.length, 0);
   assert.deepEqual(d.pos, { a: [1, 2] });
   assert.equal(diagramText(d), "G\nH\nA");
+});
+
+test("便 2：枝とつなぐ矢印（枝:id）を読み書きし、枝どうし・無い枝は飛ばす", () => {
+  const r = parseDiagram("四角 a: A\n付箋 b: B\n枝:nab12cd34 -> a 橙: この枝\nb --> 枝：nzz\nn:n1 -> 枝:n2\n枝:nq -> zz");
+  assert.ok(r.ok); if (!r.ok) return;
+  assert.deepEqual(r.diagram.edges.map((e) => [e.a, e.b, e.t ?? "", e.c ?? "", !!e.dash]), [
+    ["n:nab12cd34", "a", "この枝", "orange", false],
+    ["b", "n:nzz", "", "", true],
+  ]);
+  assert.equal(r.warnings.length, 2);
+  assert.equal(nodeRef("n:nab12cd34"), "nab12cd34");
+  const text = diagramToText(r.diagram);
+  assert.match(text, /^枝:nab12cd34 -> a 橙: この枝$/m);
+  const again = parseDiagram(text); assert.ok(again.ok); if (!again.ok) return;
+  assert.deepEqual(again.diagram, r.diagram);
+  const d = again.diagram;
+  const out = dropMissingBranches(d, (id) => id === "nab12cd34");
+  assert.equal(out.length, 1);
+  assert.deepEqual(d.edges.map((e) => e.a), ["n:nab12cd34"]);
 });

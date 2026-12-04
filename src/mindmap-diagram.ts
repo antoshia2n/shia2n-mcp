@@ -9,6 +9,8 @@
  *   g：入っている囲みの id（囲みの入れ子は無し）
  *   pos：Naoki が画面で動かした場所（左上）。無い物は画面が自動で並べる
  *   ed / t0：Naoki が画面で字を直した印と、直す前に Claude が書いていた字
+ *   矢印の a / b：物の id か、マップの枝を指す「n:枝の id」（2026-12-04 便 2・マップと図の共存。枝どうしは持たない＝マップの線がある）
+ *     書き方では「枝:枝の id」（mindmap__get_map の {id}）。画面では図がマップの右に並び、枝と物を矢印でつなぐ
  *
  * Claude は文章（下の「図の書き方」）で書く。書き直しのとき、
  *   ・Naoki が動かした場所は、同じ id の物には残す
@@ -24,6 +26,9 @@ export type DgEdge = { id: string; a: string; b: string; t?: string; c?: DgColor
 export type Diagram = { v: 1; dir: "TB" | "LR"; items: DgItem[]; edges: DgEdge[]; pos: Record<string, [number, number]> };
 
 const IDR = /^[\w-]{1,40}$/;
+const NREF = /^n:([\w-]{1,40})$/;
+/** 矢印の端が枝を指していれば、その枝の id（物を指していれば null）。画面の lib/diagram-data.js の nodeRef と同じ */
+export const nodeRef = (end: unknown): string | null => { const m = typeof end === "string" ? NREF.exec(end) : null; return m ? m[1] : null; };
 const MAX_ITEMS = 300, MAX_EDGES = 600;
 const str = (v: unknown, m: number) => (typeof v === "string" ? v.slice(0, m) : "");
 
@@ -45,7 +50,9 @@ export function normDiagram(d: any): Diagram | undefined {
   for (const i of items) if (i.g && (i.k === "group" || !groups.has(i.g))) delete i.g;
   const edges: DgEdge[] = []; const eseen = new Set<string>();
   for (const e of Array.isArray(d.edges) ? d.edges.slice(0, MAX_EDGES) : []) {
-    if (!e || !seen.has(e.a) || !seen.has(e.b) || e.a === e.b) continue;
+    if (!e || e.a === e.b) continue;
+    const na = nodeRef(e.a), nb = nodeRef(e.b);
+    if ((!na && !seen.has(e.a)) || (!nb && !seen.has(e.b)) || (na && nb)) continue;
     let id = typeof e.id === "string" && IDR.test(e.id) && !eseen.has(e.id) ? e.id : edgeId(e.a, e.b, eseen);
     const o: DgEdge = { id, a: e.a, b: e.b };
     const t = str(e.t, 200); if (t) o.t = t;
@@ -66,7 +73,7 @@ export function normDiagram(d: any): Diagram | undefined {
 
 /** 矢印の印（元と先から作る。同じ組が 2 本あれば ~2・~3） */
 function edgeId(a: string, b: string, used: Set<string>): string {
-  const base = `${a}-${b}`.slice(0, 36); let id = base, n = 2;
+  const base = `${a}-${b}`.replace(/:/g, "_").slice(0, 36); let id = base, n = 2;
   while (used.has(id)) id = `${base}~${n++}`;
   return id;
 }
@@ -102,6 +109,7 @@ export const DIAGRAM_SYNTAX = [
   "囲み：「囲み prep 青: 準備：ここで決めきる」を先に書き、中に入れる物に in:prep を付ける。囲みの入れ子は無し。矢印は囲みにはつながない。",
   "付箋：矢印のつながっていない付箋は、図の右にまとめて並ぶ。",
   "矢印：「a -> b」、点線は「a --> b」。字は「a -> b: OK」、色は「a --> b 赤: 直す」。",
+  "枝とつなぐ：矢印の端に「枝:枝の id」（mindmap__get_map の各行の末尾の {id}）を書くと、マップの枝と図の物を矢印でつなげる。例「枝:nab12cd34 -> s1: ここを図にした」。枝どうしの矢印は書かない（マップの線がある）。たたんで見えない枝への矢印は画面に出ない。",
   "# か // で始まる行は読まない。",
 ].join("\n");
 
@@ -125,9 +133,10 @@ export function parseDiagram(src: string): ParseResult {
     const dm = line.match(/^(?:向き|dir)\s*[:：]\s*(.+)$/i);
     if (dm) { const v = dm[1].trim(); dir = /^(右|横|LR|right)/i.test(v) ? "LR" : "TB"; return; }
     // 矢印：a -> b [色]: 字
-    const em = line.match(/^([\w-]{1,40})\s*(-->|->|→|⇢)\s*([\w-]{1,40})((?:\s+[^:：\s]+)*)\s*(?:[:：]\s*(.*))?$/);
+    const em = line.match(/^((?:枝[:：]|n:)?[\w-]{1,40})\s*(-->|->|→|⇢)\s*((?:枝[:：]|n:)?[\w-]{1,40})((?:\s+[^:：\s]+)*)\s*(?:[:：]\s*(.*))?$/);
     if (em) {
-      const e: any = { a: em[1], b: em[3] };
+      const end = (x: string) => x.replace(/^(?:枝[:：]|n:)/, "n:");
+      const e: any = { a: end(em[1]), b: end(em[3]) };
       if (em[2] === "-->" || em[2] === "⇢") e.dash = true;
       for (const tok of (em[4] || "").trim().split(/\s+/).filter(Boolean)) {
         if (COLOR_WORDS[tok]) e.c = COLOR_WORDS[tok]; else if (tok === "点線") e.dash = true; else warnings.push(`${no} 行目：「${tok}」は読めないので飛ばしました`);
@@ -153,7 +162,8 @@ export function parseDiagram(src: string): ParseResult {
     }
     warnings.push(`${no} 行目：読めませんでした（${line.slice(0, 40)}）`);
   });
-  for (const e of edges) for (const end of [e.a, e.b]) if (!ids.has(end)) warnings.push(`矢印 ${e.a} → ${e.b}：「${end}」という物がありません（この矢印は飛ばしました）`);
+  for (const e of edges) for (const end of [e.a, e.b]) if (!nodeRef(end) && !ids.has(end)) warnings.push(`矢印 ${e.a} → ${e.b}：「${end}」という物がありません（この矢印は飛ばしました）`);
+  for (const e of edges) if (nodeRef(e.a) && nodeRef(e.b)) warnings.push(`矢印 ${e.a} → ${e.b}：枝どうしの矢印は書けません（マップの線があります。この矢印は飛ばしました）`);
   for (const it of items) if (it.g && !items.some((x) => x.id === it.g && x.k === "group")) warnings.push(`「${it.id}」の in:${it.g}：その囲みがありません（囲みの外に置きました）`);
   const groupIds = new Set(items.filter((x) => x.k === "group").map((x) => x.id));
   for (const e of edges) if (groupIds.has(e.a) || groupIds.has(e.b)) warnings.push(`矢印 ${e.a} → ${e.b}：囲みにつながる矢印は描かれません。中の物へつないでください`);
@@ -172,7 +182,8 @@ export function diagramToText(d: Diagram): string {
   const line = (i: DgItem) => [KIND_NAME[i.k], i.id, ...opt(i), i.g ? `in:${i.g}` : "", i.w ? `幅:${i.w}` : ""].filter(Boolean).join(" ") + `: ${esc(i.t)}`;
   for (const g of d.items.filter((i) => i.k === "group")) out.push(line(g));
   for (const i of d.items.filter((i) => i.k !== "group")) out.push(line(i));
-  for (const e of d.edges) out.push(`${e.a} ${e.dash ? "-->" : "->"} ${e.b}${e.c ? " " + COLOR_NAME[e.c] : ""}${e.t ? `: ${esc(e.t)}` : ""}`);
+  const endT = (x: string) => { const n = nodeRef(x); return n ? `枝:${n}` : x; };
+  for (const e of d.edges) out.push(`${endT(e.a)} ${e.dash ? "-->" : "->"} ${endT(e.b)}${e.c ? " " + COLOR_NAME[e.c] : ""}${e.t ? `: ${esc(e.t)}` : ""}`);
   return out.join("\n");
 }
 
@@ -196,4 +207,14 @@ export function mergeDiagram(prev: Diagram | undefined, next: Diagram, keepPosit
   }
   if (keepPositions) { const ids = new Set(d.items.map((i) => i.id)); for (const k of Object.keys(prev.pos || {})) if (ids.has(k)) d.pos[k] = prev.pos[k]; }
   return { diagram: d, kept, overwritten };
+}
+
+/** 枝につなぐ矢印のうち、マップに無い枝を指すものを外す（書くときに確かめる）。外した矢印の知らせを返す */
+export function dropMissingBranches(d: Diagram, hasNode: (id: string) => boolean): string[] {
+  const out: string[] = [];
+  d.edges = d.edges.filter((e) => {
+    for (const end of [e.a, e.b]) { const n = nodeRef(end); if (n && !hasNode(n)) { out.push(`矢印 ${e.a} → ${e.b}：枝「${n}」がこのマップにありません（この矢印は飛ばしました。枝の id は mindmap__get_map の {id}）`); return false; } }
+    return true;
+  });
+  return out;
 }

@@ -7,7 +7,7 @@ import {
   type MNodes, ID_RE, addItems, parseMapRef, moveNode, findTable, tablesOf, putTrow, bodyOf, cleanName, countNodes, findRequests, imagesOf, markChecks, newMapTree, parseBullets, pathOf, sameName, titleOf, toOutline,
 } from "./mindmap-core.js";
 import { reduceRows, countDays, datesBetween, nextDate, type Snap } from "./mindmap-activity.js";
-import { parseDiagram, normDiagram, mergeDiagram, diagramToText, DIAGRAM_SYNTAX } from "./mindmap-diagram.js";
+import { parseDiagram, normDiagram, mergeDiagram, diagramToText, DIAGRAM_SYNTAX, nodeRef, dropMissingBranches } from "./mindmap-diagram.js";
 
 /**
  * 思考整理くん（mindmap.shia2n.jp・Naoki 個人用のマインドマップ）の道具。
@@ -531,10 +531,10 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
   );
 
   // ─── 図（流れ図と付箋）2026-12-04 開発部（Whimsical 解約のため・Naoki OK 20:51）──
-  // 置き場はマップの中心の枝の dg（src/mindmap-diagram.ts）。画面はマップの上の「図」で見る・字を直す・動かす
+  // 置き場はマップの中心の枝の dg（src/mindmap-diagram.ts）。画面はマップの面の上に、枝の右に並んで出る（2026-12-04 便 2 で「図」の面を無くした）
   server.tool(
     "mindmap__put_diagram",
-    `思考整理くんのマップに「図」（流れ図と付箋）を書く・書き直す。画面ではマップの上の切り替え「マップ｜箇条書き｜図」の「図」で見られ、思考整理くんが自動で並べて描く。Naoki は字を直し、物を動かせる。書き直しても、Naoki が動かした場所は同じ id の物に残り、Naoki が直した字は、その物の字を前と同じまま渡せば残る（字を変えて渡せば Claude の字になる）。今の図は mindmap__get_diagram で同じ書き方で読める。図だけのマップは mindmap__create_map で枝なしのマップを作ってから書く（枝の無いマップは開くと図が出る）。最後の保存から 3 分以内のマップには書かない（force: true のときだけ書く）。\n\n図の書き方：\n` + DIAGRAM_SYNTAX + `\n\n例：\n向き: 下\n囲み prep 青: 準備\n丸 start 灰: ネタ\n四角 a 青 in:prep: ① 企画\\n決める：目的の状態\nひし形 j 黄 in:prep: 判断1\n付箋 n1 黄: 原則1：直すのは前ほど安い\nstart -> a\na -> j\nj -> a 赤: 直す\n\n戻り値: { ok, 物の数, 矢印の数, 残した Naoki の字, 上書きした Naoki の字, 知らせ, 版, 住所 }。`,
+    `思考整理くんのマップに「図」（流れ図と付箋）を書く・書き直す。画面ではマップの面の上に、枝の右に並んで出る（思考整理くんが自動で並べて描く。マップと一緒に動かし・拡大でき、「全体を表示」に図も入る）。矢印の端に「枝:枝の id」を書くと、マップの枝と図の物をつなげる（枝の id は mindmap__get_map の各行の末尾の {id}）。Naoki は字を直し、物を動かせる。書き直しても、Naoki が動かした場所は同じ id の物に残り、Naoki が直した字は、その物の字を前と同じまま渡せば残る（字を変えて渡せば Claude の字になる）。今の図は mindmap__get_diagram で同じ書き方で読める。図だけのマップは mindmap__create_map で枝なしのマップを作ってから書く。最後の保存から 3 分以内のマップには書かない（force: true のときだけ書く）。\n\n図の書き方：\n` + DIAGRAM_SYNTAX + `\n\n例：\n向き: 下\n囲み prep 青: 準備\n丸 start 灰: ネタ\n四角 a 青 in:prep: ① 企画\\n決める：目的の状態\nひし形 j 黄 in:prep: 判断1\n付箋 n1 黄: 原則1：直すのは前ほど安い\nstart -> a\na -> j\nj -> a 赤: 直す\n枝:nab12cd34 -> a 橙: この枝を図にした\n\n戻り値: { ok, 物の数, 矢印の数, 枝とつないだ矢印の数, 残した Naoki の字, 上書きした Naoki の字, 知らせ, 版, 住所 }。`,
     {
       map_id: z.string().max(300).describe("マップの id か住所（https://mindmap.shia2n.jp/m/…）"),
       diagram: z.string().min(1).max(60000).describe("図の書き方の文章（または { items, edges } の JSON）"),
@@ -554,16 +554,19 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
         const nodes = JSON.parse(JSON.stringify(r.nodes || {})) as MNodes;
         const root = nodes[r.root];
         if (!root) return asMcpTextResult({ ok: false, message: "このマップの中心の枝が見つかりませんでした（書いていません）" });
+        const missing = dropMissingBranches(p.diagram, (id) => !!nodes[id]);
         const m = mergeDiagram(normDiagram(root.dg), p.diagram, keep_positions !== false);
         root.dg = m.diagram;
+        const warns = [...p.warnings, ...missing];
         const w = await writeNodes(env, r, nodes);
         if (!w.ok) return asMcpTextResult({ ok: false, message: w.message });
         return asMcpTextResult({
           ok: true, 物の数: m.diagram.items.length, 矢印の数: m.diagram.edges.length,
+          枝とつないだ矢印の数: m.diagram.edges.filter((e) => nodeRef(e.a) || nodeRef(e.b)).length,
           残したNaokiの字: m.kept, 上書きしたNaokiの字: m.overwritten,
-          ...(p.warnings.length ? { 知らせ: p.warnings } : {}),
+          ...(warns.length ? { 知らせ: warns } : {}),
           版: w.rev, 住所: `${APP_URL}/m/${r.id}`,
-          備考: "画面のマップの上の「図」で見られます（枝の無いマップは開くと図が出ます）。開いていれば 30 秒以内に読み直されます",
+          備考: "画面ではマップの面の、枝の右に図が出ます。開いていれば 30 秒以内に読み直されます",
         });
       } catch (e) { return asMcpTextResult({ ok: false, message: String(e) }); }
     }
@@ -571,7 +574,7 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
 
   server.tool(
     "mindmap__get_diagram",
-    "思考整理くんのマップの「図」（流れ図と付箋）を、mindmap__put_diagram と同じ書き方の文章で返す。直してそのまま put_diagram に渡せる（Naoki が動かした場所はそのまま残る）。Naoki が画面で字を直した物は Naoki が直した に id が並ぶ（文章の字は Naoki の字。書き直すときにその字を変えなければ残る）。図が無いマップは 図: null。戻り値: { ok, id, 名前, 図, 物の数, 矢印の数, Naoki が直した, Naoki が動かした数, 版, 住所 }。",
+    "思考整理くんのマップの「図」（流れ図と付箋）を、mindmap__put_diagram と同じ書き方の文章で返す。直してそのまま put_diagram に渡せる（Naoki が動かした場所はそのまま残る）。Naoki が画面で字を直した物は Naoki が直した に id が並ぶ（文章の字は Naoki の字。書き直すときにその字を変えなければ残る）。枝とつないだ矢印の端は「枝:枝の id」で、つないだ枝 にその枝の字が並ぶ（マップに無くなった枝は 無い枝）。図が無いマップは 図: null。戻り値: { ok, id, 名前, 図, 物の数, 矢印の数, つないだ枝: [{ id, 枝 }], Naoki が直した, Naoki が動かした数, 版, 住所 }。",
     { map_id: z.string().max(300).describe("マップの id か住所（/m/… または共有リンク /s/…）") },
     async ({ map_id }) => {
       try {
@@ -585,10 +588,13 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
         }
         const r = await getFull(env, id);
         if (!r) return asMcpTextResult({ ok: false, message: "このマップは見つかりませんでした" });
-        const d = normDiagram(((r.nodes || {}) as MNodes)[r.root]?.dg);
+        const nodes = (r.nodes || {}) as MNodes;
+        const d = normDiagram(nodes[r.root]?.dg);
+        const linked = d ? [...new Set(d.edges.flatMap((e) => [nodeRef(e.a), nodeRef(e.b)]).filter((x): x is string => !!x))] : [];
         return asMcpTextResult({
           ok: true, id: r.id, 名前: r.title || "無題", 図: d ? diagramToText(d) : null,
           物の数: d ? d.items.length : 0, 矢印の数: d ? d.edges.length : 0,
+          ...(linked.length ? { つないだ枝: linked.map((id) => ({ id, 枝: nodes[id] ? String(nodes[id].text ?? "").slice(0, 80) : "（無い枝）" })) } : {}),
           Naokiが直した: d ? [...d.items.filter((i) => i.ed).map((i) => i.id), ...d.edges.filter((e) => e.ed).map((e) => e.id)] : [],
           Naokiが動かした数: d ? Object.keys(d.pos).length : 0,
           版: r.rev, 住所: `${APP_URL}/m/${r.id}`,
