@@ -14,11 +14,14 @@
  */
 
 import { normSpec, specLine, pinsOf } from "./slide-spec.js";
+import { diagramText, normDiagram } from "./mindmap-diagram.js";
 
 export type MNode = {
   id: string; text: string; children: string[]; parent: string | null;
   collapsed?: boolean; color?: string | null; side?: string | null; hue?: string;
   memo?: string; link?: string; img?: unknown; ai?: string; check?: "todo" | "done"; tm?: string; by?: "ai";
+  /** 中心の枝だけ：図（流れ図と付箋・2026-12-04）。形は mindmap-diagram.ts の normDiagram */
+  dg?: unknown;
   /** 1 枚の指定（v:2）か古い形（便 12）。読むのは slide-spec.ts の normSpec */
   slide?: { type?: string; ref?: string; design?: string } | Record<string, unknown>;
   /** 中心の枝だけ：スライド全体のトーン（slide-spec.ts の deckOf） */
@@ -55,8 +58,9 @@ export const newId = () => "n" + Math.random().toString(36).slice(2, 10);
 /** 画面の api.js と同じ：名前・枝の数・探すための文字 */
 export const titleOf = (root: string, nodes: MNodes) => (nodes?.[root]?.text ?? "").trim();
 export const countNodes = (nodes: MNodes) => Math.max(0, Object.keys(nodes || {}).length - 1);
+/** 2026-12-04：中心の枝の図（dg）の字も探す字に入れる（画面の src/lib/api.js の bodyOf と同じ） */
 export const bodyOf = (nodes: MNodes) =>
-  Object.values(nodes || {}).map((n) => [n.text, n.link && n.link !== n.text ? n.link : null, n.memo].filter(Boolean).join(" ")).join("\n").slice(0, 20000);
+  Object.values(nodes || {}).map((n) => [n.text, n.link && n.link !== n.text ? n.link : null, n.memo, n.dg ? diagramText(normDiagram(n.dg)) : null].filter(Boolean).join(" ")).join("\n").slice(0, 20000);
 
 /** 根から id までの道すじ（「中心 > 枝 > 枝」） */
 export function pathOf(nodes: MNodes, id: string): string {

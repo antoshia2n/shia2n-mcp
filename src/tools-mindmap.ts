@@ -7,6 +7,7 @@ import {
   type MNodes, ID_RE, addItems, parseMapRef, moveNode, findTable, tablesOf, putTrow, bodyOf, cleanName, countNodes, findRequests, imagesOf, markChecks, newMapTree, parseBullets, pathOf, sameName, titleOf, toOutline,
 } from "./mindmap-core.js";
 import { reduceRows, countDays, datesBetween, nextDate, type Snap } from "./mindmap-activity.js";
+import { parseDiagram, normDiagram, mergeDiagram, diagramToText, DIAGRAM_SYNTAX } from "./mindmap-diagram.js";
 
 /**
  * 思考整理くん（mindmap.shia2n.jp・Naoki 個人用のマインドマップ）の道具。
@@ -524,6 +525,73 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
           日ごと,
           マップごと: [...byMap.values()].sort((a, b) => b.足した + b.直した - (a.足した + a.直した)),
           数えられない,
+        });
+      } catch (e) { return asMcpTextResult({ ok: false, message: String(e) }); }
+    }
+  );
+
+  // ─── 図（流れ図と付箋）2026-12-04 開発部（Whimsical 解約のため・Naoki OK 20:51）──
+  // 置き場はマップの中心の枝の dg（src/mindmap-diagram.ts）。画面はマップの上の「図」で見る・字を直す・動かす
+  server.tool(
+    "mindmap__put_diagram",
+    `思考整理くんのマップに「図」（流れ図と付箋）を書く・書き直す。画面ではマップの上の切り替え「マップ｜箇条書き｜図」の「図」で見られ、思考整理くんが自動で並べて描く。Naoki は字を直し、物を動かせる。書き直しても、Naoki が動かした場所は同じ id の物に残り、Naoki が直した字は、その物の字を前と同じまま渡せば残る（字を変えて渡せば Claude の字になる）。今の図は mindmap__get_diagram で同じ書き方で読める。図だけのマップは mindmap__create_map で枝なしのマップを作ってから書く（枝の無いマップは開くと図が出る）。最後の保存から 3 分以内のマップには書かない（force: true のときだけ書く）。\n\n図の書き方：\n` + DIAGRAM_SYNTAX + `\n\n例：\n向き: 下\n囲み prep 青: 準備\n丸 start 灰: ネタ\n四角 a 青 in:prep: ① 企画\\n決める：目的の状態\nひし形 j 黄 in:prep: 判断1\n付箋 n1 黄: 原則1：直すのは前ほど安い\nstart -> a\na -> j\nj -> a 赤: 直す\n\n戻り値: { ok, 物の数, 矢印の数, 残した Naoki の字, 上書きした Naoki の字, 知らせ, 版, 住所 }。`,
+    {
+      map_id: z.string().max(300).describe("マップの id か住所（https://mindmap.shia2n.jp/m/…）"),
+      diagram: z.string().min(1).max(60000).describe("図の書き方の文章（または { items, edges } の JSON）"),
+      keep_positions: z.boolean().optional().describe("Naoki が動かした場所を残すか（省略時 true。false で全部を自動で並べ直す）"),
+      force: z.boolean().optional().describe("3 分以内に保存されたマップにも書く"),
+    },
+    async ({ map_id, diagram, keep_positions, force }) => {
+      try {
+        const ref = parseMapRef(map_id);
+        if (!ref || ref.kind === "share") return asMcpTextResult({ ok: false, message: "map_id はマップの id か /m/… の住所で渡してください（共有リンクには書けません）" });
+        const r = await getFull(env, ref.value);
+        if (!r) return asMcpTextResult({ ok: false, message: "このマップは見つかりませんでした" });
+        if (r.is_template) return asMcpTextResult({ ok: false, message: "テンプレには図を書けません" });
+        const busy = busyMessage(r, force); if (busy) return asMcpTextResult({ ok: false, message: busy });
+        const p = parseDiagram(diagram);
+        if (!p.ok) return asMcpTextResult({ ok: false, message: `図を読めなかったため書いていません：${p.message}`, 書き方: DIAGRAM_SYNTAX });
+        const nodes = JSON.parse(JSON.stringify(r.nodes || {})) as MNodes;
+        const root = nodes[r.root];
+        if (!root) return asMcpTextResult({ ok: false, message: "このマップの中心の枝が見つかりませんでした（書いていません）" });
+        const m = mergeDiagram(normDiagram(root.dg), p.diagram, keep_positions !== false);
+        root.dg = m.diagram;
+        const w = await writeNodes(env, r, nodes);
+        if (!w.ok) return asMcpTextResult({ ok: false, message: w.message });
+        return asMcpTextResult({
+          ok: true, 物の数: m.diagram.items.length, 矢印の数: m.diagram.edges.length,
+          残したNaokiの字: m.kept, 上書きしたNaokiの字: m.overwritten,
+          ...(p.warnings.length ? { 知らせ: p.warnings } : {}),
+          版: w.rev, 住所: `${APP_URL}/m/${r.id}`,
+          備考: "画面のマップの上の「図」で見られます（枝の無いマップは開くと図が出ます）。開いていれば 30 秒以内に読み直されます",
+        });
+      } catch (e) { return asMcpTextResult({ ok: false, message: String(e) }); }
+    }
+  );
+
+  server.tool(
+    "mindmap__get_diagram",
+    "思考整理くんのマップの「図」（流れ図と付箋）を、mindmap__put_diagram と同じ書き方の文章で返す。直してそのまま put_diagram に渡せる（Naoki が動かした場所はそのまま残る）。Naoki が画面で字を直した物は Naoki が直した に id が並ぶ（文章の字は Naoki の字。書き直すときにその字を変えなければ残る）。図が無いマップは 図: null。戻り値: { ok, id, 名前, 図, 物の数, 矢印の数, Naoki が直した, Naoki が動かした数, 版, 住所 }。",
+    { map_id: z.string().max(300).describe("マップの id か住所（/m/… または共有リンク /s/…）") },
+    async ({ map_id }) => {
+      try {
+        const ref = parseMapRef(map_id);
+        if (!ref) return asMcpTextResult({ ok: false, message: "map_id の形が違います（mindmap__list_maps の id か、mindmap.shia2n.jp の /m/… か /s/… の住所）" });
+        let id = ref.value;
+        if (ref.kind === "share") {
+          const hit = await sbGet(env, `/${MAP_TABLE}?select=id&share_token=eq.${encodeURIComponent(ref.value)}&${own}&limit=1`);
+          if (!hit[0]?.id) return asMcpTextResult({ ok: false, message: "この共有リンクのマップは見つかりませんでした" });
+          id = String(hit[0].id);
+        }
+        const r = await getFull(env, id);
+        if (!r) return asMcpTextResult({ ok: false, message: "このマップは見つかりませんでした" });
+        const d = normDiagram(((r.nodes || {}) as MNodes)[r.root]?.dg);
+        return asMcpTextResult({
+          ok: true, id: r.id, 名前: r.title || "無題", 図: d ? diagramToText(d) : null,
+          物の数: d ? d.items.length : 0, 矢印の数: d ? d.edges.length : 0,
+          Naokiが直した: d ? [...d.items.filter((i) => i.ed).map((i) => i.id), ...d.edges.filter((e) => e.ed).map((e) => e.id)] : [],
+          Naokiが動かした数: d ? Object.keys(d.pos).length : 0,
+          版: r.rev, 住所: `${APP_URL}/m/${r.id}`,
         });
       } catch (e) { return asMcpTextResult({ ok: false, message: String(e) }); }
     }
