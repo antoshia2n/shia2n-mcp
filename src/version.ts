@@ -11,4 +11,4 @@
  * 版を上げるときは、この 1 行だけを書き換える。
  * 何を変えたかは index.ts の先頭の履歴に足す。
  */
-export const APP_VERSION = "1.158.1"; // 2026-12-03 奥の口：一覧から外した道具も名前で直接呼べるように（disable をやめ、一覧の返事だけ絞る）
+export const APP_VERSION = "1.159.0"; // 2026-12-04 taskmaster__save_template（テンプレを Claude から作る・上書き）

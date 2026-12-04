@@ -12,6 +12,7 @@ import {
 import { getFirestoreToken } from "./taskmaster.js";
 import { readAllTasks, summarizeTasks } from "./taskmaster-census.js";
 import { titleTooLong, TITLE_MAX, parseSubOpsJson } from "./taskmaster-subs.js";
+import { handleTaskmasterSaveTemplate, TPL_TITLE_MAX } from "./taskmaster-template-save.js";
 
 const tooLong = (title: unknown) => {
   const e = titleTooLong(title);
@@ -58,11 +59,31 @@ export function registerTaskmasterTools(server: McpServer, env: Env): void {
   // v1.46.0：タスクのテンプレ（TaskMaster の画面で Naoki が作る進め方とチェックの型）を読む
   server.tool(
     "taskmaster__list_templates",
-    "TaskMasterのタスクのテンプレ（同じ形の仕事の進め方・チェックの並びの型）の一覧を読む。読むだけ。taskmaster__add_task の前に呼び、足すタスクと系統が合うテンプレがあれば、その id を add_task の template_id に渡す。合うか迷うときは付けない。戻り値は { ok: true, count, templates: [{id, title, keywords, howto（頭の300字）, subtasks（名前）, priority, groupId, projectId}] }。0 件なら Naoki がまだ作っていない。",
+    "TaskMasterのタスクのテンプレ（同じ形の仕事の進め方・チェックの並びの型）の一覧を読む。読むだけ。taskmaster__add_task の前に呼び、足すタスクと系統が合うテンプレがあれば、その id を add_task の template_id に渡す。合うか迷うときは付けない。戻り値は { ok: true, count, templates: [{id, title, keywords, howto（頭の300字）, subtasks（名前）, priority, groupId, projectId}] }。0 件なら Naoki がまだ作っていない。テンプレを作る・直すのは taskmaster__save_template。",
     {},
     async () => {
       const res = await handleTaskmasterTemplates(env);
       const data = await res.json();
+      return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
+    }
+  );
+
+  // 2026-12-04（台帳 #205）：テンプレを Claude から作る・上書きする。消す道具は作らない（消すのは画面で）
+  server.tool(
+    "taskmaster__save_template",
+    `TaskMasterのタスクのテンプレ（同じ形の仕事の進め方・チェックの並びの型）を作る・上書きする。作ったテンプレは画面の「テンプレで足す」にも、taskmaster__add_task の template_id にも、そのまま使える。作る前に taskmaster__list_templates で同じものが無いかを見る。id を渡さなければ新しく作り（title が要る・同じ名前が既にあれば作らずに { error: 'same title exists', id } を返すので、直すならその id で上書きする）、id を渡せばそのテンプレを上書きする（渡した欄だけ置き換え、渡さない欄は今のまま。subtasks を渡すとチェックの並びを丸ごと置き換える）。リンクと 5W1H（いつ・なぜ・誰が・誰に・基準）は画面で直す。消すのも画面で。groupId は時間帯の id（今のテンプレの groupId か、外れたときに返る 候補 から）、projectId は taskmaster__list_tasks の projects の id。null で外す。書けないとき（見つからない・名前が長い ${TPL_TITLE_MAX} 字超え・時間帯やプロジェクトが無い）は何も書かずに error を返す。画面と同時に保存したときは読み直して書く。戻り値は { ok: true, created（新しく作ったか）, template: {id, title, keywords, howto（頭の300字）, subtasks（名前）, priority, groupId, projectId} }（taskmaster__list_templates の 1 件と同じ形）。`,
+    {
+      id: z.string().optional().describe("上書きするテンプレの id（taskmaster__list_templates の id）。新しく作るときは渡さない"),
+      title: z.string().optional().describe(`テンプレの名前（${TPL_TITLE_MAX} 字まで）。新しく作るときは必須`),
+      keywords: z.string().optional().describe("合う言葉（読点・空白・カンマ区切り）。画面でタスク名を打ったときにこのテンプレを候補に出す手がかり"),
+      howto: z.string().max(20000).optional().describe("進め方（テンプレを当てたタスクに出る正本の文）"),
+      subtasks: z.array(z.object({ title: z.string(), minutes: z.number().int().min(0).max(100000).optional().describe("見積もり時間（分）") })).max(50).optional().describe("チェックの並び（上から順）。渡すと丸ごと置き換える。タスクに当てるとまっさらのチェックとして写る"),
+      priority: z.enum(["high", "medium", "low"]).optional().describe("重要度。新しく作るときの既定は medium"),
+      groupId: z.string().nullable().optional().describe("時間帯の id。null で外す"),
+      projectId: z.string().nullable().optional().describe("プロジェクトの id（taskmaster__list_tasks の projects の id）。null で外す"),
+    },
+    async (args) => {
+      const data = await handleTaskmasterSaveTemplate(args, env);
       return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
     }
   );
