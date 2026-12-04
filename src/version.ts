@@ -11,4 +11,4 @@
  * 版を上げるときは、この 1 行だけを書き換える。
  * 何を変えたかは index.ts の先頭の履歴に足す。
  */
-export const APP_VERSION = "1.161.0"; // 2026-12-04 voice__speak に engine（gemini）と style（話し方の指示）
+export const APP_VERSION = "1.162.0"; // 2026-12-04 voice__speak に gemini38（Gemini 3.8 Flash TTS）

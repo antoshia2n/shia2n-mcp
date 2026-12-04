@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { wavInfo, ensureWav, checkStyle, checkText, clampSpeed, srtTime, voiceUrl, parseVoicePath, checkVoicePath, VOICE_TTL_SEC } from "../src/voice-core.js";
-import { speak, handleVoice, ENGINES, engineOf } from "../src/voice.js";
+import { speak, handleVoice, ENGINES, engineOf, projectOf, gemini38Body, audioOfCandidates } from "../src/voice.js";
 import { isFront } from "../src/more-core.js";
 
 /** 24kHz・16bit・1ch の無音の WAV（秒数ぶん） */
@@ -103,4 +103,18 @@ test("engine を選べ、style は gemini のときだけ渡る", async () => {
     assert.equal(c.中身, "Google Chirp 3 HD"); assert.ok(c.注意);
     assert.deepEqual(seen, [["gemini", "低めの声で、知的に"], ["chirp", undefined]]);
   } finally { Object.assign(ENGINES, real); }
+});
+
+test("3.8 の頼み方：プロジェクト・本文・返事から音を取る", () => {
+  assert.equal(projectOf("firebase-adminsdk-fbsvc@gen-lang-client-0371348401.iam.gserviceaccount.com"), "gen-lang-client-0371348401");
+  assert.throws(() => projectOf("x@gmail.com"));
+  const b: any = gemini38Body("文です。", "Enceladus", "低く近く");
+  assert.equal(b.contents[0].parts[0].text, "文です。");
+  assert.equal(b.contents[0].parts[0].speechMetadata.style, "低く近く");
+  assert.equal(b.generationConfig.speechConfig.voiceConfig.voice, "Enceladus");
+  assert.deepEqual(b.generationConfig.responseModalities, ["AUDIO"]);
+  assert.equal((gemini38Body("文", "Kore") as any).contents[0].parts[0].speechMetadata, undefined);
+  assert.equal(audioOfCandidates({ candidates: [{ content: { parts: [{ text: "x" }, { inlineData: { mimeType: "audio/wav", data: "QUJD" } }] } }] }), "QUJD");
+  assert.equal(audioOfCandidates({}), null);
+  assert.equal(engineOf({} as any, "gemini38").defaultVoice, "Enceladus");
 });
