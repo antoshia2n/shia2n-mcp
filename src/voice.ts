@@ -32,9 +32,9 @@ function b64ToBytes(b64: string): Uint8Array {
 }
 
 /** Google Cloud Text-to-Speech を呼ぶ（chirp と gemini で共通）。LINEAR16 を頼み、頭が無ければ付ける */
-async function googleSynth(env: Env, body: unknown): Promise<Uint8Array> {
+async function googlePost(env: Env, url: string, body: unknown): Promise<any> {
   const token = await getGoogleTokenForScope(env, "https://www.googleapis.com/auth/cloud-platform");
-  const r = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
+  const r = await fetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -47,7 +47,11 @@ async function googleSynth(env: Env, body: unknown): Promise<Uint8Array> {
       : /billing/i.test(text) ? "（Google Cloud の請求先が付いていない）" : "";
     throw new Error(`Google が声を作れませんでした ${r.status}${hint}：${String(msg).slice(0, 300)}`);
   }
-  const audio = JSON.parse(text)?.audioContent;
+  return JSON.parse(text);
+}
+
+async function googleSynth(env: Env, body: unknown): Promise<Uint8Array> {
+  const audio = (await googlePost(env, "https://texttospeech.googleapis.com/v1/text:synthesize", body))?.audioContent;
   if (!audio) throw new Error("Google の返事に音声がありません");
   return ensureWav(b64ToBytes(audio));
 }
@@ -82,12 +86,45 @@ const gemini: Engine = {
   },
 };
 
-export const ENGINES: Record<string, Engine> = { chirp, gemini, google: chirp }; // google は v1.160.0 の名前（VOICE_ENGINE の古い値も通す）
+/** 鍵（サービスアカウント）の住所からプロジェクトを取る（…@<project>.iam.gserviceaccount.com） */
+export function projectOf(saEmail: string | undefined): string {
+  const m = String(saEmail || "").match(/@([a-z0-9-]+)\.iam\.gserviceaccount\.com$/);
+  if (!m) throw new Error("鍵の住所（FIREBASE_SA_EMAIL）からプロジェクトが分かりません");
+  return m[1];
+}
+
+/** Gemini 3.8 Flash TTS の頼み方（Agent Platform の generateContent）。話し方は speechMetadata.style、声は speechConfig.voiceConfig.voice */
+export const GEMINI38_MODEL = "gemini-3.8-flash-tts";
+export function gemini38Body(text: string, voice: string, style?: string) {
+  return {
+    contents: [{ role: "user", parts: [{ text, ...(style ? { speechMetadata: { style } } : {}) }] }],
+    generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { voice } } },
+  };
+}
+export function audioOfCandidates(j: any): string | null {
+  for (const p of j?.candidates?.[0]?.content?.parts ?? []) if (p?.inlineData?.data) return p.inlineData.data;
+  return null;
+}
+
+/** Gemini 3.8 Flash TTS（v1.162.0・同じ鍵で Agent Platform から呼ぶ）。速さの欄は無いので speed は使わない */
+const gemini38: Engine = {
+  id: "gemini38",
+  label: "Gemini 3.8 Flash TTS",
+  defaultVoice: "Enceladus",
+  async synth(env, text, o) {
+    const url = `https://aiplatform.googleapis.com/v1/projects/${projectOf(env.FIREBASE_SA_EMAIL)}/locations/global/publishers/google/models/${GEMINI38_MODEL}:generateContent`;
+    const audio = audioOfCandidates(await googlePost(env, url, gemini38Body(text, o.voice || this.defaultVoice, o.style)));
+    if (!audio) throw new Error("Google の返事に音声がありません（3.8）");
+    return ensureWav(b64ToBytes(audio));
+  },
+};
+
+export const ENGINES: Record<string, Engine> = { chirp, gemini, gemini38, google: chirp }; // google は v1.160.0 の名前（VOICE_ENGINE の古い値も通す）
 
 export function engineOf(env: Env, want?: string): Engine {
   const id = String(want || env.VOICE_ENGINE || "chirp");
   const e = ENGINES[id];
-  if (!e) throw new Error(`声の中身 ${id} はまだありません（あるのは chirp・gemini）`);
+  if (!e) throw new Error(`声の中身 ${id} はまだありません（あるのは chirp・gemini・gemini38）`);
   return e;
 }
 
@@ -105,7 +142,7 @@ export async function speak(env: Env, a: { text: string; voice?: string; speed?:
   const text = checkText(a.text);
   const speed = clampSpeed(a.speed);
   const engine = engineOf(env, a.engine);
-  const style = engine.id === "gemini" ? checkStyle(a.style) : undefined;
+  const style = engine.id === "gemini" || engine.id === "gemini38" ? checkStyle(a.style) : undefined;
   const wav = await engine.synth(env, text, { voice: a.voice, speed, style });
   const info = wavInfo(wav);
   const id = crypto.randomUUID();
@@ -126,7 +163,7 @@ export async function speak(env: Env, a: { text: string; voice?: string; speed?:
     声: a.voice || engine.defaultVoice,
     速さ: speed,
     ...(style ? { 話し方: style } : {}),
-    ...(a.style && !style ? { 注意: "style は engine が gemini のときだけ使います（今回は使っていない）" } : {}),
+    ...(a.style && !style ? { 注意: "style は engine が gemini か gemini38 のときだけ使います（今回は使っていない）" } : {}),
     形: `WAV ${info.sampleRate}Hz ${info.bits}bit`,
     期限: new Date(exp * 1000).toISOString(),
     取り方: `curl -sSf -o voice.wav '${url}'`,
@@ -152,12 +189,12 @@ export function isVoiceHost(hostname: string): boolean {
 
 export function registerVoiceTools(server: McpServer, env: Env) {
   server.tool("voice__speak",
-    `台本の 1 文から声（音声）を作り、取りに行く住所と長さ（秒）を返す（v1.160.0・v1.161.0 で engine と style）。音声そのものはチャットに流さない。返った 取り方 の 1 行を作業場で実行すると voice.wav が届く（住所は 1 時間で切れる・作業場の出口に voice.shia2n.jp を足してあること）。秒 はそのまま .srt の 1 行の長さに使う。1 回に渡すのは 1 文（${TEXT_MAX} 字まで）。engine は chirp（省略時・Chirp 3 HD・月 100 万字まで無料）か gemini（Gemini 2.5 Pro TTS・1 分で約 2 円・話し方を style で指示できる）。style は話し方の指示の文（${STYLE_MAX} 字まで・例「落ち着いた低めの声で、知的に。問いかけは語尾を上げ、要点の前に短い間を置く」）で、gemini のときだけ使う。voice を省くと中身の決まりの声（chirp は ja-JP-Chirp3-HD-Kore、gemini は Charon。gemini の声は Kore・Orus・Puck などの名前だけ）、speed は 0.5〜2.0（省略 1.0）。戻り値: { ok, 住所, 秒, srt_の長さ, 文字数, 中身, 声, 速さ, 話し方?, 形, 期限, 取り方 }`,
+    `台本の 1 文から声（音声）を作り、取りに行く住所と長さ（秒）を返す（v1.160.0・v1.161.0 で engine と style・v1.162.0 で gemini38）。音声そのものはチャットに流さない。返った 取り方 の 1 行を作業場で実行すると voice.wav が届く（住所は 1 時間で切れる・作業場の出口に voice.shia2n.jp を足してあること）。秒 はそのまま .srt の 1 行の長さに使う。1 回に渡すのは 1 文（${TEXT_MAX} 字まで）。engine は chirp（省略時・Chirp 3 HD・月 100 万字まで無料）か gemini（Gemini 2.5 Pro TTS・1 分で約 2 円・話し方を style で指示できる）か gemini38（Gemini 3.8 Flash TTS・style が効く・speed は効かない）。style は話し方の指示の文（${STYLE_MAX} 字まで・例「落ち着いた低めの声で、知的に。問いかけは語尾を上げ、要点の前に短い間を置く」）で、gemini と gemini38 のときだけ使う。voice を省くと中身の決まりの声（chirp は ja-JP-Chirp3-HD-Kore、gemini は Charon、gemini38 は Enceladus。gemini・gemini38 の声は Kore・Orus・Puck などの名前だけ）、speed は 0.5〜2.0（省略 1.0）。戻り値: { ok, 住所, 秒, srt_の長さ, 文字数, 中身, 声, 速さ, 話し方?, 形, 期限, 取り方 }`,
     {
       text: z.string().min(1).max(2000),
-      voice: z.string().regex(/^[A-Za-z0-9-]{2,80}$/).optional(),
+      voice: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/).optional(),
       speed: z.number().min(0.5).max(2).optional(),
-      engine: z.enum(["chirp", "gemini"]).optional(),
+      engine: z.enum(["chirp", "gemini", "gemini38"]).optional(),
       style: z.string().max(2000).optional(),
     },
     async (a) => {
