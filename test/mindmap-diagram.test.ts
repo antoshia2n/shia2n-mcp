@@ -1,0 +1,77 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parseDiagram, diagramToText, mergeDiagram, normDiagram, diagramText } from "../src/mindmap-diagram.ts";
+
+const SAMPLE = readFileSync(new URL("./fixtures/diagram-video-flow.txt", import.meta.url), "utf8");
+
+test("見本の図（動画制作の流れ v1）を読む：付箋 5・図形 17・矢印 17", () => {
+  const r = parseDiagram(SAMPLE);
+  assert.ok(r.ok, r.ok ? "" : r.message);
+  if (!r.ok) return;
+  assert.deepEqual(r.warnings, []);
+  const d = r.diagram;
+  assert.equal(d.items.filter((i) => i.k === "note").length, 5);
+  assert.equal(d.items.filter((i) => i.k !== "note").length, 17);
+  assert.equal(d.items.filter((i) => i.k === "group").length, 3);
+  assert.equal(d.items.filter((i) => i.k === "diamond").length, 4);
+  assert.equal(d.edges.length, 17);
+  assert.equal(d.edges.filter((e) => e.t).length, 8);
+  assert.equal(d.edges.filter((e) => e.dash).length, 4);
+  assert.equal(d.edges.find((e) => e.t === "直す")?.c, "red");
+  assert.equal(d.items.find((i) => i.id === "voice")?.dash, true);
+  assert.equal(d.items.find((i) => i.id === "j2")?.w, 260);
+  assert.equal(d.items.filter((i) => i.g === "prep").length, 8);
+  assert.match(d.items.find((i) => i.id === "s1")!.t, /^① 企画\n決める/);
+});
+
+test("文章にして読み直すと同じ形になる", () => {
+  const r = parseDiagram(SAMPLE); assert.ok(r.ok); if (!r.ok) return;
+  const again = parseDiagram(diagramToText(r.diagram)); assert.ok(again.ok); if (!again.ok) return;
+  assert.deepEqual(again.diagram, r.diagram);
+});
+
+test("読めない行と、無い物への矢印は知らせる", () => {
+  const r = parseDiagram("四角 a: A\n四角 a: 2回目\nなにか変な行\na -> z\n四角 b 金色: B");
+  assert.ok(r.ok); if (!r.ok) return;
+  assert.equal(r.diagram.items.length, 2);
+  assert.equal(r.diagram.edges.length, 0);
+  assert.equal(r.warnings.length, 4);
+});
+
+test("JSON の形もそのまま受ける・空は断る", () => {
+  const r = parseDiagram(JSON.stringify({ items: [{ id: "a", k: "rect", t: "A" }, { id: "b", k: "note", t: "B" }], edges: [{ a: "a", b: "b" }] }));
+  assert.ok(r.ok); if (!r.ok) return;
+  assert.equal(r.diagram.edges[0].id, "a-b");
+  assert.equal(parseDiagram("").ok, false);
+  assert.equal(parseDiagram("# だけ").ok, false);
+});
+
+test("書き直し：動かした場所を残し、Naoki の直した字は Claude が同じ字を渡したときだけ残す", () => {
+  const prev = normDiagram({
+    items: [{ id: "a", k: "rect", t: "Naoki の字", ed: true, t0: "元の字" }, { id: "b", k: "rect", t: "B", ed: true, t0: "B0" }, { id: "c", k: "rect", t: "C" }],
+    edges: [{ a: "a", b: "b", t: "Naoki", ed: true, t0: "OK" }],
+    pos: { a: [10, 20], c: [30, 40] },
+  })!;
+  const next = normDiagram({ items: [{ id: "a", k: "rect", t: "元の字" }, { id: "b", k: "rect", t: "Claude が変えた" }], edges: [{ a: "a", b: "b", t: "OK" }] })!;
+  const m = mergeDiagram(prev, next);
+  assert.equal(m.diagram.items[0].t, "Naoki の字");
+  assert.equal(m.diagram.items[0].ed, true);
+  assert.equal(m.diagram.items[1].t, "Claude が変えた");
+  assert.equal(m.diagram.items[1].ed, undefined);
+  assert.equal(m.diagram.edges[0].t, "Naoki");
+  assert.deepEqual(m.diagram.pos, { a: [10, 20] });
+  assert.deepEqual(m.kept.sort(), ["a", "a-b"]);
+  assert.deepEqual(m.overwritten, ["b"]);
+  assert.deepEqual(mergeDiagram(prev, next, false).diagram.pos, {});
+});
+
+test("形の確かめ：囲みの入れ子・無い囲み・同じ物への矢印は外す", () => {
+  const d = normDiagram({ items: [{ id: "g", k: "group", t: "G", g: "h" }, { id: "h", k: "group", t: "H" }, { id: "a", k: "rect", t: "A", g: "x" }, { id: "b", k: "pie", t: "?" }], edges: [{ a: "a", b: "a" }], pos: { a: [1, 2], zz: [3, 4] } })!;
+  assert.equal(d.items.length, 3);
+  assert.equal(d.items[0].g, undefined);
+  assert.equal(d.items[2].g, undefined);
+  assert.equal(d.edges.length, 0);
+  assert.deepEqual(d.pos, { a: [1, 2] });
+  assert.equal(diagramText(d), "G\nH\nA");
+});
