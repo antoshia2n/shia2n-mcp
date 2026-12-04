@@ -1,8 +1,8 @@
 // v1.160.0：声を作る道具。走らせ方：esbuild で束ねてから node --test
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wavInfo, checkText, clampSpeed, srtTime, voiceUrl, parseVoicePath, checkVoicePath, VOICE_TTL_SEC } from "../src/voice-core.js";
-import { speak, handleVoice, ENGINES } from "../src/voice.js";
+import { wavInfo, ensureWav, checkStyle, checkText, clampSpeed, srtTime, voiceUrl, parseVoicePath, checkVoicePath, VOICE_TTL_SEC } from "../src/voice-core.js";
+import { speak, handleVoice, ENGINES, engineOf } from "../src/voice.js";
 import { isFront } from "../src/more-core.js";
 
 /** 24kHz・16bit・1ch の無音の WAV（秒数ぶん） */
@@ -75,4 +75,32 @@ test("1 文から声を作り、住所から同じ声が取れる・古い声は
 
 test("道具は一覧に出さず奥の口から", () => {
   assert.equal(isFront("voice__speak"), false);
+});
+
+test("頭の無い音に WAV の頭を付ける・話し方の指示の確かめ", () => {
+  const pcm = new Uint8Array(48000); // 24kHz・16bit で 1 秒
+  assert.equal(wavInfo(ensureWav(pcm)).seconds, 1);
+  const w = wav(0.5); assert.equal(ensureWav(w), w);
+  assert.equal(checkStyle("  "), undefined);
+  assert.equal(checkStyle(" 低めの声で\n知的に "), "低めの声で 知的に");
+  assert.throws(() => checkStyle("あ".repeat(401)));
+});
+
+test("engine を選べ、style は gemini のときだけ渡る", async () => {
+  assert.equal(engineOf({} as any).id, "chirp");
+  assert.equal(engineOf({ VOICE_ENGINE: "google" } as any).id, "chirp");
+  assert.equal(engineOf({} as any, "gemini").id, "gemini");
+  assert.throws(() => engineOf({} as any, "eleven"));
+  const seen: any[] = [];
+  const real = { chirp: ENGINES.chirp, gemini: ENGINES.gemini };
+  ENGINES.chirp = { ...real.chirp, synth: async (_e, _t, o) => { seen.push(["chirp", o.style]); return wav(1); } };
+  ENGINES.gemini = { ...real.gemini, synth: async (_e, _t, o) => { seen.push(["gemini", o.style]); return wav(1); } };
+  try {
+    const { env } = fakeEnv(); delete env.VOICE_ENGINE;
+    const g: any = await speak(env, { text: "問いかけです。", engine: "gemini", style: "低めの声で、知的に" });
+    assert.equal(g.中身, "Gemini 2.5 Pro TTS"); assert.equal(g.声, "Charon"); assert.equal(g.話し方, "低めの声で、知的に");
+    const c: any = await speak(env, { text: "普通の文です。", style: "低めの声で" });
+    assert.equal(c.中身, "Google Chirp 3 HD"); assert.ok(c.注意);
+    assert.deepEqual(seen, [["gemini", "低めの声で、知的に"], ["chirp", undefined]]);
+  } finally { Object.assign(ENGINES, real); }
 });

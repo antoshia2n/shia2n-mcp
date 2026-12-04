@@ -40,6 +40,28 @@ export function wavInfo(bytes: Uint8Array): WavInfo {
   throw new Error("WAV に data がありません");
 }
 
+/** 頭の無い音（16bit・1ch の PCM）に WAV の頭を付ける。頭が既にあればそのまま返す */
+export function ensureWav(bytes: Uint8Array, sampleRate = 24000): Uint8Array {
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF") return bytes;
+  const out = new Uint8Array(44 + bytes.length), dv = new DataView(out.buffer);
+  const w = (o: number, s: string) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+  w(0, "RIFF"); dv.setUint32(4, 36 + bytes.length, true); w(8, "WAVE");
+  w(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true); dv.setUint32(28, sampleRate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, "data"); dv.setUint32(40, bytes.length, true);
+  out.set(bytes, 44);
+  return out;
+}
+
+/** 話し方の指示。gemini のときだけ使う。空は無し、長すぎは止める */
+export const STYLE_MAX = 400;
+export function checkStyle(style: unknown): string | undefined {
+  const s = String(style ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return undefined;
+  if ([...s].length > STYLE_MAX) throw new Error(`話し方の指示は ${STYLE_MAX} 字までです`);
+  return s;
+}
+
 /** 渡された文を確かめる。空・長すぎは止める */
 export function checkText(text: unknown): string {
   const t = String(text ?? "").replace(/\s+/g, " ").trim();
