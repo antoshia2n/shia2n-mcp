@@ -4,7 +4,7 @@ import { z } from "zod";
 import { asMcpTextResult } from "./app-client.js";
 import type { Env } from "./index.js";
 import {
-  type MNodes, ID_RE, addItems, parseMapRef, moveNode, findTable, tablesOf, putTrow, bodyOf, cleanName, countNodes, findRequests, imagesOf, markChecks, newMapTree, parseBullets, pathOf, sameName, titleOf, toOutline,
+  type MNodes, ID_RE, addItems, parseMapRef, moveNode, findTable, tablesOf, putTrow, bodyOf, cleanName, countNodes, findRequests, imagesOf, markChecks, newMapTree, parseBullets, pathOf, sameName, titleOf, toOutline, imgUrlOf,
 } from "./mindmap-core.js";
 import { reduceRows, countDays, datesBetween, nextDate, type Snap } from "./mindmap-activity.js";
 import { parseDiagram, normDiagram, mergeDiagram, diagramToText, DIAGRAM_SYNTAX, nodeRef, dropMissingBranches } from "./mindmap-diagram.js";
@@ -555,9 +555,9 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
         const root = nodes[r.root];
         if (!root) return asMcpTextResult({ ok: false, message: "このマップの中心の枝が見つかりませんでした（書いていません）" });
         const missing = dropMissingBranches(p.diagram, (id) => !!nodes[id]);
-        const m = mergeDiagram(normDiagram(root.dg), p.diagram, keep_positions !== false, p.del);
+        const m = mergeDiagram(normDiagram(root.dg), p.diagram, keep_positions !== false, p.del, { mods: p.inkMods, edges: p.inkEdges });
         if (m.diagram.items.length) root.dg = m.diagram; else delete root.dg;
-        const warns = [...p.warnings, ...missing];
+        const warns = [...p.warnings, ...missing, ...m.inkWarnings];
         const w = await writeNodes(env, r, nodes);
         if (!w.ok) return asMcpTextResult({ ok: false, message: w.message });
         return asMcpTextResult({
@@ -598,6 +598,7 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
           ...(linked.length ? { つないだ枝: linked.map((id) => ({ id, 枝: nodes[id] ? String(nodes[id].text ?? "").slice(0, 80) : "（無い枝）" })) } : {}),
           Naokiが直した: d ? [...d.items.filter((i) => i.ed).map((i) => i.id), ...d.edges.filter((e) => e.ed).map((e) => e.id)] : [],
           Naokiが足した物: d ? d.items.filter((i) => i.by === "n").map((i) => i.id) : [],
+          ...(d && d.items.some((i) => i.k === "ink") ? { 手書きの画像: d.items.filter((i) => i.k === "ink").map((i) => ({ id: i.id, url: imgUrlOf({ img: i.img } as any, env.SUPABASE_URL) })) } : {}),
           Naokiが動かした数: d ? Object.keys(d.pos).length : 0,
           版: r.rev, 住所: `${APP_URL}/m/${r.id}`,
         });

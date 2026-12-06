@@ -128,3 +128,20 @@ test("同じ id の行があれば Naoki の印を引き継ぐ・削除だけの
   const m = mergeDiagram(prev, q.diagram, true, q.del);
   assert.equal(m.diagram.items.length, 0); assert.deepEqual(m.deleted, ["n1"]);
 });
+
+/* 2026-12-06 便 3B：手書き（k:"ink"）は画面でしか作れない。Claude の行は幅・囲み・矢印だけを変え、省いても消えない */
+test("手書きは形に残り、行で幅と矢印を変えられ、作れはしない", () => {
+  const prev = normDiagram({ items: [{ id: "a", k: "rect", t: "A" }, { id: "g1", k: "group", t: "囲み" }, { id: "ink1", k: "ink", t: "", by: "n", img: { path: "img/1.png", w: 800, h: 400 } }, { id: "ink2", k: "ink", t: "", img: { path: "../x" } }], pos: { ink1: [5, 6] } })!;
+  assert.ok(prev.items.some((i) => i.id === "ink1" && i.img?.path === "img/1.png"));
+  assert.ok(!prev.items.some((i) => i.id === "ink2"), "置き場の名前が変な手書きは落とす");
+  assert.ok(diagramToText(prev).includes("手書き ink1: 手書き"));
+  const p = parseDiagram("四角 a: A\n囲み g1: 囲み\n手書き ink1 in:g1 幅:300: 手書き\n手書き nope: 手書き\na -> ink1: ここ"); assert.ok(p.ok); if (!p.ok) return;
+  const m = mergeDiagram(prev, p.diagram, true, p.del, { mods: p.inkMods, edges: p.inkEdges });
+  const ink = m.diagram.items.find((i) => i.id === "ink1")!;
+  assert.equal(ink.w, 300); assert.equal(ink.g, "g1"); assert.equal(ink.img!.path, "img/1.png");
+  assert.ok(m.diagram.edges.some((e) => e.a === "a" && e.b === "ink1" && e.t === "ここ"));
+  assert.ok(!m.diagram.items.some((i) => i.id === "nope"));
+  assert.ok(m.inkWarnings.some((w) => w.includes("nope")));
+  const q = parseDiagram("四角 a: A"); assert.ok(q.ok); if (!q.ok) return;
+  assert.ok(mergeDiagram(prev, q.diagram, true, q.del).diagram.items.some((i) => i.id === "ink1"), "省いても残る（Naoki の物）");
+});
