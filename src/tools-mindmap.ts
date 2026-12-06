@@ -598,6 +598,7 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
           ...(linked.length ? { つないだ枝: linked.map((id) => ({ id, 枝: nodes[id] ? String(nodes[id].text ?? "").slice(0, 80) : "（無い枝）" })) } : {}),
           Naokiが直した: d ? [...d.items.filter((i) => i.ed).map((i) => i.id), ...d.edges.filter((e) => e.ed).map((e) => e.id)] : [],
           Naokiが足した物: d ? d.items.filter((i) => i.by === "n").map((i) => i.id) : [],
+          ...(d && d.edges.some((e) => e.by === "n") ? { Naokiが引いた矢印: d.edges.filter((e) => e.by === "n").map((e) => `${e.a} -> ${e.b}`) } : {}),
           ...(d && d.items.some((i) => i.k === "ink") ? { 手書きの画像: d.items.filter((i) => i.k === "ink").map((i) => ({ id: i.id, url: imgUrlOf({ img: i.img } as any, env.SUPABASE_URL) })) } : {}),
           Naokiが動かした数: d ? Object.keys(d.pos).length : 0,
           版: r.rev, 住所: `${APP_URL}/m/${r.id}`,
