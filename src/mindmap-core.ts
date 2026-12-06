@@ -179,7 +179,8 @@ export function parseBullets(text: string): Item[] {
  * 中心の直下に足すときは、画面と同じく色を順に回し、左右を交互に置く。
  * 戻り値は足した枝の id（並び順）。
  */
-export function addItems(root: string, nodes: MNodes, parent: string, items: Item[], memoForFirst?: string): string[] {
+/* 2026-12-06 noMark：ほかのアプリから移した Naoki の枝（Whimsical など）は「AI」の印を付けない */
+export function addItems(root: string, nodes: MNodes, parent: string, items: Item[], memoForFirst?: string, noMark = false): string[] {
   if (!nodes[parent]) throw new Error("足し先の枝が見つかりません（get_map の {id} を使ってください）");
   const made: string[] = [];
   const put = (pid: string, list: Item[]) => {
@@ -187,7 +188,8 @@ export function addItems(root: string, nodes: MNodes, parent: string, items: Ite
       let id = newId(); while (nodes[id]) id = newId();
       const top = pid === root;
       const k = top ? nodes[root].children.length : 0;
-      const n: MNode = { id, text: it.text, children: [], parent: pid, collapsed: false, color: top ? PAL[k % PAL.length] : null, side: top ? (k % 2 ? "l" : "r") : null, by: "ai" };
+      const n: MNode = { id, text: it.text, children: [], parent: pid, collapsed: false, color: top ? PAL[k % PAL.length] : null, side: top ? (k % 2 ? "l" : "r") : null };
+      if (!noMark) n.by = "ai";
       if (it.check) n.check = it.check;
       if (it.memo) n.memo = it.memo.slice(0, 5000);
       if (it.link) n.link = it.link;
@@ -206,10 +208,10 @@ export function addItems(root: string, nodes: MNodes, parent: string, items: Ite
  * 中心は画面の newMap の「白紙から」と同じ形（色・左右なし・開いた状態）で、文字だけ名前にする。
  * items があれば中心の子として addItems で足す（mindmap__add_branches と同じく、すべて by: "ai"）。
  */
-export function newMapTree(name: string, items: Item[] = []): { root: string; nodes: MNodes; made: string[] } {
+export function newMapTree(name: string, items: Item[] = [], noMark = false): { root: string; nodes: MNodes; made: string[] } {
   const root = newId();
   const nodes: MNodes = { [root]: { id: root, text: name, children: [], parent: null, collapsed: false, color: null, side: null } };
-  const made = items.length ? addItems(root, nodes, root, items) : [];
+  const made = items.length ? addItems(root, nodes, root, items, undefined, noMark) : [];
   return { root, nodes, made };
 }
 
