@@ -555,8 +555,8 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
         const root = nodes[r.root];
         if (!root) return asMcpTextResult({ ok: false, message: "このマップの中心の枝が見つかりませんでした（書いていません）" });
         const missing = dropMissingBranches(p.diagram, (id) => !!nodes[id]);
-        const m = mergeDiagram(normDiagram(root.dg), p.diagram, keep_positions !== false);
-        root.dg = m.diagram;
+        const m = mergeDiagram(normDiagram(root.dg), p.diagram, keep_positions !== false, p.del);
+        if (m.diagram.items.length) root.dg = m.diagram; else delete root.dg;
         const warns = [...p.warnings, ...missing];
         const w = await writeNodes(env, r, nodes);
         if (!w.ok) return asMcpTextResult({ ok: false, message: w.message });
@@ -564,6 +564,7 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
           ok: true, 物の数: m.diagram.items.length, 矢印の数: m.diagram.edges.length,
           枝とつないだ矢印の数: m.diagram.edges.filter((e) => nodeRef(e.a) || nodeRef(e.b)).length,
           残したNaokiの字: m.kept, 上書きしたNaokiの字: m.overwritten,
+          ...(m.keptMine.length ? { 残したNaokiの物: m.keptMine } : {}), ...(m.deleted.length ? { 削除した物: m.deleted } : {}),
           ...(warns.length ? { 知らせ: warns } : {}),
           版: w.rev, 住所: `${APP_URL}/m/${r.id}`,
           備考: "画面ではマップの面の、枝の右に図が出ます。開いていれば 30 秒以内に読み直されます",
@@ -574,7 +575,7 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
 
   server.tool(
     "mindmap__get_diagram",
-    "思考整理くんのマップの「図」（流れ図と付箋）を、mindmap__put_diagram と同じ書き方の文章で返す。直してそのまま put_diagram に渡せる（Naoki が動かした場所はそのまま残る）。Naoki が画面で字を直した物は Naoki が直した に id が並ぶ（文章の字は Naoki の字。書き直すときにその字を変えなければ残る）。枝とつないだ矢印の端は「枝:枝の id」で、つないだ枝 にその枝の字が並ぶ（マップに無くなった枝は 無い枝）。図が無いマップは 図: null。戻り値: { ok, id, 名前, 図, 物の数, 矢印の数, つないだ枝: [{ id, 枝 }], Naoki が直した, Naoki が動かした数, 版, 住所 }。",
+    "思考整理くんのマップの「図」（流れ図と付箋）を、mindmap__put_diagram と同じ書き方の文章で返す。直してそのまま put_diagram に渡せる（Naoki が動かした場所はそのまま残る）。Naoki が画面で字を直した物は Naoki が直した に id が並ぶ（文章の字は Naoki の字。書き直すときにその字を変えなければ残る）。枝とつないだ矢印の端は「枝:枝の id」で、つないだ枝 にその枝の字が並ぶ（マップに無くなった枝は 無い枝）。Naoki が画面で足した物（付箋・図形など）は Naokiが足した物 に id が並び、put_diagram で行を省いても消えない（消すときは「削除: id」）。図が無いマップは 図: null。戻り値: { ok, id, 名前, 図, 物の数, 矢印の数, つないだ枝: [{ id, 枝 }], Naoki が直した, Naokiが足した物, Naoki が動かした数, 版, 住所 }。",
     { map_id: z.string().max(300).describe("マップの id か住所（/m/… または共有リンク /s/…）") },
     async ({ map_id }) => {
       try {
@@ -596,6 +597,7 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
           物の数: d ? d.items.length : 0, 矢印の数: d ? d.edges.length : 0,
           ...(linked.length ? { つないだ枝: linked.map((id) => ({ id, 枝: nodes[id] ? String(nodes[id].text ?? "").slice(0, 80) : "（無い枝）" })) } : {}),
           Naokiが直した: d ? [...d.items.filter((i) => i.ed).map((i) => i.id), ...d.edges.filter((e) => e.ed).map((e) => e.id)] : [],
+          Naokiが足した物: d ? d.items.filter((i) => i.by === "n").map((i) => i.id) : [],
           Naokiが動かした数: d ? Object.keys(d.pos).length : 0,
           版: r.rev, 住所: `${APP_URL}/m/${r.id}`,
         });
