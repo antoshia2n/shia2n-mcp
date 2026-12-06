@@ -320,14 +320,15 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
   // ─── 6. mindmap__create_map ──────────────────────────────────────
   server.tool(
     "mindmap__create_map",
-    "思考整理くんに新しいマップを 1 枚作る（画面の「新しいマップを作る」と同じ形）。name が中心の枝の文字＝マップの名前（例: 26年10月27日｜オンラインビジネス攻略）。folder はフォルダの名前か id（「未分類」も可）。branches を渡すと中心の子として足す（mindmap__add_branches と同じ書き方・行の末尾の「(リンク https://…)」か素の https://… は枝のリンクになる・足した枝にはすべて「AI」の印）。table を渡すと、そのフォルダの中の表に入れる（省略時は表に入れず、画面ではそのフォルダの「表に入っていないマップ」に出る）。同じフォルダに同じ名前のマップがあれば作らず、そのマップを返す。戻り値: 成功 { ok: true, id, 名前, フォルダ, 住所, 足した枝の数 }／作らなかった・失敗 { ok: false, message, 既にある（同じ名前があったとき）, フォルダ（フォルダが見つからないとき） }。",
+    "思考整理くんに新しいマップを 1 枚作る（画面の「新しいマップを作る」と同じ形）。name が中心の枝の文字＝マップの名前（例: 26年10月27日｜オンラインビジネス攻略）。folder はフォルダの名前か id（「未分類」も可）。branches を渡すと中心の子として足す（mindmap__add_branches と同じ書き方・行の末尾の「(リンク https://…)」か素の https://… は枝のリンクになる・足した枝にはすべて「AI」の印）。table を渡すと、そのフォルダの中の表に入れる（省略時は表に入れず、画面ではそのフォルダの「表に入っていないマップ」に出る）。同じフォルダに同じ名前のマップがあれば作らず、そのマップを返す。source（移し元のアプリの名前・例 Whimsical）を渡すと、Naoki がほかのアプリで書いたマップを移すときの形になり、枝に「AI」の印を付けず、枝は 3000 本・箇条書きは 20 万字まで足せる。戻り値: 成功 { ok: true, id, 名前, フォルダ, 住所, 足した枝の数 }／作らなかった・失敗 { ok: false, message, 既にある（同じ名前があったとき）, フォルダ（フォルダが見つからないとき） }。",
     {
       name: z.string().min(1).max(200).describe("マップの名前（中心の枝の文字）"),
       folder: z.string().min(1).max(80).describe("フォルダの名前か id（例: アウトプット）。「未分類」も可"),
-      branches: z.string().max(20000).optional().describe("最初の枝の箇条書き（省略可・例: \"- 導入\\n  - つかみ\\n- 本題\"）"),
+      branches: z.string().max(200000).optional().describe("最初の枝の箇条書き（省略可・例: \"- 導入\\n  - つかみ\\n- 本題\"）。source が無いときは 2 万字まで"),
       table: z.string().max(80).optional().describe("作ったマップを入れる、そのフォルダの中の表（名前か id）。省略時は表に入れない"),
+      source: z.string().max(40).optional().describe("ほかのアプリから移すときの移し元（例 Whimsical）。枝に AI の印を付けない"),
     },
-    async ({ name, folder, branches, table }) => {
+    async ({ name, folder, branches, table, source }) => {
       try {
         const title = cleanName(name);
         if (!title) return asMcpTextResult({ ok: false, message: "名前が空です" });
@@ -349,9 +350,11 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
 
         const items = branches && branches.trim() ? parseBullets(branches) : [];
         if (branches && branches.trim() && !items.length) return asMcpTextResult({ ok: false, message: "最初の枝が読めませんでした（1 行 1 枝の箇条書きで）。作っていません" });
-        if (countAll(items) > 300) return asMcpTextResult({ ok: false, message: "一度に足せる枝は 300 本までです。作っていません" });
+        const moving = !!(source && source.trim()), maxN = moving ? 3000 : 300;
+        if (!moving && branches && branches.length > 20000) return asMcpTextResult({ ok: false, message: "最初の枝の箇条書きは 2 万字までです（ほかのアプリから移すときは source を渡す）。作っていません" });
+        if (countAll(items) > maxN) return asMcpTextResult({ ok: false, message: `一度に足せる枝は ${maxN} 本までです。作っていません` });
 
-        const { root, nodes, made } = newMapTree(title, items);
+        const { root, nodes, made } = newMapTree(title, items, moving);
         // 画面の api.js の createMap と同じ欄・同じ値（user_id は画面では入口が押す。ここでは Naoki の印を自分で押す）
         const row = {
           user_id: OWNER_UID, title: titleOf(root, nodes), tags: [], kind: "memo", folder_id: want, is_template: false, pinned: false,
@@ -424,6 +427,39 @@ export function registerMindmapTools(server: McpServer, env: Env): void {
         try { 表 = await addToTable(env, String(m.id), fid, table, force); }
         catch (e) { return asMcpTextResult({ ok: false, message: e instanceof Error ? e.message : String(e) }); }
         return asMcpTextResult({ ok: true, マップ: m.title || "無題", フォルダ: fid === "none" ? "未分類" : names.get(fid), 表, 住所: `${APP_URL}/m/${m.id}`, 備考: "開いたままの画面には、30 秒以内か読み直すと出ます" });
+      } catch (e) { return asMcpTextResult({ ok: false, message: String(e) }); }
+    }
+  );
+
+  // ─── 8b. mindmap__move_map（2026-12-06・Whimsical から移したマップをあとで振り分けるため）───
+  server.tool(
+    "mindmap__move_map",
+    "思考整理くんのマップを別のフォルダへ動かす（画面の行の「…」→ フォルダ と同じ）。folder はフォルダの名前か id（「未分類」も可）。フォルダは作らない。テンプレは動かさない。3 分以内に保存されたマップは動かさない（force: true のときだけ）。読んでから書くまでに画面で保存されたら書かずに断る。前のフォルダの表からは外れる（画面と同じ）。戻り値: { ok, マップ, 前のフォルダ, 今のフォルダ, 住所 }。",
+    {
+      map_id: z.string().max(300).describe("マップの id（/m/… の住所も可）"),
+      folder: z.string().min(1).max(80).describe("動かし先のフォルダの名前か id（「未分類」も可）"),
+      force: z.boolean().optional().describe("3 分以内に保存されたマップも動かす"),
+    },
+    async ({ map_id, folder, force }) => {
+      try {
+        const ref = parseMapRef(map_id);
+        if (!ref || ref.kind !== "id") return asMcpTextResult({ ok: false, message: "map_id はマップの id か /m/… の住所で渡してください" });
+        const rows = await sbGet(env, `/${MAP_TABLE}?select=id,title,kind,folder_id,is_template,rev,updated_at&id=eq.${ref.value}&${own}&limit=1`);
+        const m = rows[0];
+        if (!m) return asMcpTextResult({ ok: false, message: "このマップは見つかりませんでした" });
+        if (m.is_template) return asMcpTextResult({ ok: false, message: "テンプレは動かしません" });
+        const busy = busyMessage(m, force); if (busy) return asMcpTextResult({ ok: false, message: busy });
+        let names: Map<string, string>;
+        try { names = await folderNames(env, true); }
+        catch (e) { return asMcpTextResult({ ok: false, message: `フォルダの設定を読めなかったため、動かしていません：${String(e)}` }); }
+        const want = resolveFolder(names, folder);
+        if (!want) return asMcpTextResult({ ok: false, message: `フォルダ「${folder.trim()}」が見つからないため、動かしていません`, フォルダ: [...names.values()] });
+        const from = names.has(folderIdOf(m)) ? folderIdOf(m) : "none";
+        const nm = (f: string) => (f === "none" ? "未分類" : names.get(f));
+        if (from === want) return asMcpTextResult({ ok: true, マップ: m.title || "無題", 前のフォルダ: nm(from), 今のフォルダ: nm(want), 備考: "もうこのフォルダにあります", 住所: `${APP_URL}/m/${m.id}` });
+        const out = await sbPatch(env, `/${MAP_TABLE}?id=eq.${m.id}&${own}&rev=eq.${m.rev ?? 1}&select=id`, { folder_id: want, rev: (m.rev ?? 1) + 1, updated_at: new Date().toISOString() });
+        if (!out.length) return asMcpTextResult({ ok: false, message: "読んでから書くまでの間に、このマップが画面で保存されました。動かしていません。もう一度やり直してください。" });
+        return asMcpTextResult({ ok: true, マップ: m.title || "無題", 前のフォルダ: nm(from), 今のフォルダ: nm(want), 住所: `${APP_URL}/m/${m.id}`, 備考: "開いたままの画面には、読み直すと出ます" });
       } catch (e) { return asMcpTextResult({ ok: false, message: String(e) }); }
     }
   );

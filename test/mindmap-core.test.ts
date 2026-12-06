@@ -150,3 +150,12 @@ test("findTable と putTrow：同じフォルダの表だけ・列の値は残�
   assert.deepEqual(data.trows.m1, { t: "t1", v: { c1: "済み" } });
   assert.deepEqual(data.trows.m2, { t: "t1", v: {} });
 });
+
+/* 2026-12-06 Whimsical から移すとき：枝に AI の印を付けない */
+test("newMapTree の noMark では by: ai を付けない", () => {
+  const items = parseBullets("- a\n  - b\n- c");
+  const t1 = newMapTree("x", items), t2 = newMapTree("x", parseBullets("- a\n  - b\n- c"), true);
+  assert.ok(t1.made.every((id) => t1.nodes[id].by === "ai"));
+  assert.ok(t2.made.every((id) => !t2.nodes[id].by));
+  assert.equal(t2.made.length, 3);
+});
