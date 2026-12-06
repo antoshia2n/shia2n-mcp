@@ -103,3 +103,28 @@ test("便 2 の確かめ：get_diagram が返した Naoki の字のまま書き�
   assert.deepEqual(m.diagram.items[0], { id: "a", k: "rect", t: "Naoki の字", ed: true, t0: "Claude の字" });
   assert.equal(m.diagram.edges[0].ed, true);
 });
+
+/* 2026-12-06 便 3A：Naoki が画面で足した物（by:"n"）は、行を省いても消えない。「削除: id」で消える */
+test("Naoki が足した物は省いても残り、削除: で消える", () => {
+  const prev = normDiagram({ dir: "TB", items: [{ id: "a", k: "rect", t: "A" }, { id: "n1", k: "note", t: "Naoki のメモ", by: "n" }, { id: "n2", k: "rect", t: "Naoki の箱", by: "n" }], edges: [{ id: "x", a: "a", b: "n2" }], pos: { n1: [10, 20], n2: [30, 40] } })!;
+  assert.equal(prev.items.find((i) => i.id === "n1")!.by, "n");
+  const p = parseDiagram("四角 a: A2\n四角 b: B\n削除: n1");
+  assert.ok(p.ok); if (!p.ok) return;
+  assert.deepEqual(p.del, ["n1"]);
+  const m = mergeDiagram(prev, p.diagram, true, p.del);
+  const ids = m.diagram.items.map((i) => i.id);
+  assert.ok(ids.includes("n2"), "省いた Naoki の物は残る");
+  assert.ok(!ids.includes("n1"), "削除: に書いた物は消える");
+  assert.deepEqual(m.keptMine, ["n2"]); assert.deepEqual(m.deleted, ["n1"]);
+  assert.deepEqual(m.diagram.pos.n2, [30, 40]);
+  assert.ok(m.diagram.edges.some((e) => e.a === "a" && e.b === "n2"), "残した物につながる矢印も残る");
+  assert.ok(diagramToText(m.diagram).startsWith("# Naoki が画面で足した物：n2"));
+});
+test("同じ id の行があれば Naoki の印を引き継ぐ・削除だけの書き直し", () => {
+  const prev = normDiagram({ items: [{ id: "n1", k: "note", t: "メモ", by: "n" }] })!;
+  const p = parseDiagram("付箋 n1 黄: メモを直した"); assert.ok(p.ok); if (!p.ok) return;
+  assert.equal(mergeDiagram(prev, p.diagram, true, p.del).diagram.items[0].by, "n");
+  const q = parseDiagram("削除: n1"); assert.ok(q.ok); if (!q.ok) return;
+  const m = mergeDiagram(prev, q.diagram, true, q.del);
+  assert.equal(m.diagram.items.length, 0); assert.deepEqual(m.deleted, ["n1"]);
+});

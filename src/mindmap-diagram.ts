@@ -9,6 +9,7 @@
  *   g：入っている囲みの id（囲みの入れ子は無し）
  *   pos：Naoki が画面で動かした場所（左上）。無い物は画面が自動で並べる
  *   ed / t0：Naoki が画面で字を直した印と、直す前に Claude が書いていた字
+ *   by："n" ＝ Naoki が画面で足した物（2026-12-06 便 3A）。Claude が書き直すときに行を省いても消さない。消すのは「削除: id」と書いたときだけ
  *   矢印の a / b：物の id か、マップの枝を指す「n:枝の id」（2026-12-04 便 2・マップと図の共存。枝どうしは持たない＝マップの線がある）
  *     書き方では「枝:枝の id」（mindmap__get_map の {id}）。画面では図がマップの右に並び、枝と物を矢印でつなぐ
  *
@@ -21,7 +22,7 @@ export const DG_KINDS = ["rect", "diamond", "pill", "cyl", "note", "text", "grou
 export const DG_COLORS = ["blue", "mint", "yellow", "orange", "pink", "red", "purple", "gray"] as const;
 export type DgKind = (typeof DG_KINDS)[number];
 export type DgColor = (typeof DG_COLORS)[number];
-export type DgItem = { id: string; k: DgKind; t: string; c?: DgColor; dash?: true; g?: string; w?: number; ed?: true; t0?: string };
+export type DgItem = { id: string; k: DgKind; t: string; c?: DgColor; dash?: true; g?: string; w?: number; ed?: true; t0?: string; by?: "n" };
 export type DgEdge = { id: string; a: string; b: string; t?: string; c?: DgColor; dash?: true; ed?: true; t0?: string };
 export type Diagram = { v: 1; dir: "TB" | "LR"; items: DgItem[]; edges: DgEdge[]; pos: Record<string, [number, number]> };
 
@@ -44,6 +45,7 @@ export function normDiagram(d: any): Diagram | undefined {
     if (typeof it.g === "string" && IDR.test(it.g)) o.g = it.g;
     if (it.w != null) { const w = Math.round(Number(it.w)); if (Number.isFinite(w) && w >= 100 && w <= 480) o.w = w; }
     if (it.ed === true) { o.ed = true; o.t0 = str(it.t0, 1000); }
+    if (it.by === "n") o.by = "n";
     seen.add(it.id); items.push(o);
   }
   const groups = new Set(items.filter((i) => i.k === "group").map((i) => i.id));
@@ -110,10 +112,11 @@ export const DIAGRAM_SYNTAX = [
   "付箋：矢印のつながっていない付箋は、図の右にまとめて並ぶ。",
   "矢印：「a -> b」、点線は「a --> b」。字は「a -> b: OK」、色は「a --> b 赤: 直す」。",
   "枝とつなぐ：矢印の端に「枝:枝の id」（mindmap__get_map の各行の末尾の {id}）を書くと、マップの枝と図の物を矢印でつなげる。例「枝:nab12cd34 -> s1: ここを図にした」。枝どうしの矢印は書かない（マップの線がある）。たたんで見えない枝への矢印は画面に出ない。",
+  "Naoki が画面で足した物（mindmap__get_diagram の Naokiが足した物）は、書き直すときに行を省いても消えない（場所も残る）。消すときは「削除: id」（いくつかは「削除: a, b」）と書く。",
   "# か // で始まる行は読まない。",
 ].join("\n");
 
-export type ParseResult = { ok: true; diagram: Diagram; warnings: string[] } | { ok: false; message: string };
+export type ParseResult = { ok: true; diagram: Diagram; warnings: string[]; del: string[] } | { ok: false; message: string };
 
 /** 図の書き方の文章を読む（JSON の形 { items, edges, ... } もそのまま受ける） */
 export function parseDiagram(src: string): ParseResult {
@@ -121,17 +124,20 @@ export function parseDiagram(src: string): ParseResult {
   if (!text) return { ok: false, message: "図が空です" };
   if (text.startsWith("{")) {
     let j: any; try { j = JSON.parse(text); } catch (e) { return { ok: false, message: `JSON として読めませんでした：${String(e)}` }; }
-    const d = normDiagram(j); return d ? { ok: true, diagram: d, warnings: [] } : { ok: false, message: "物が 1 つもありません" };
+    const d = normDiagram(j); return d ? { ok: true, diagram: d, warnings: [], del: [] } : { ok: false, message: "物が 1 つもありません" };
   }
   const warnings: string[] = [];
   const items: DgItem[] = []; const edges: any[] = []; let dir: "TB" | "LR" = "TB";
-  const ids = new Set<string>();
+  const ids = new Set<string>(); const del: string[] = [];
   const lines = text.split(/\r?\n/);
   lines.forEach((raw, i) => {
     const line = raw.trim(); const no = i + 1;
     if (!line || line.startsWith("#") || line.startsWith("//")) return;
     const dm = line.match(/^(?:向き|dir)\s*[:：]\s*(.+)$/i);
     if (dm) { const v = dm[1].trim(); dir = /^(右|横|LR|right)/i.test(v) ? "LR" : "TB"; return; }
+    // 削除：id[, id]（Naoki が足した物を消すとき）
+    const xm = line.match(/^(?:削除|delete)\s*[:：]\s*(.+)$/i);
+    if (xm) { for (const x of xm[1].split(/[,、\s]+/).filter(Boolean)) { if (/^[\w-]{1,40}$/.test(x)) del.push(x); else warnings.push(`${no} 行目：「${x}」は id の形ではないので飛ばしました`); } return; }
     // 矢印：a -> b [色]: 字
     const em = line.match(/^((?:枝[:：]|n:)?[\w-]{1,40})\s*(-->|->|→|⇢)\s*((?:枝[:：]|n:)?[\w-]{1,40})((?:\s+[^:：\s]+)*)\s*(?:[:：]\s*(.*))?$/);
     if (em) {
@@ -168,9 +174,13 @@ export function parseDiagram(src: string): ParseResult {
   const groupIds = new Set(items.filter((x) => x.k === "group").map((x) => x.id));
   for (const e of edges) if (groupIds.has(e.a) || groupIds.has(e.b)) warnings.push(`矢印 ${e.a} → ${e.b}：囲みにつながる矢印は描かれません。中の物へつないでください`);
   const d = normDiagram({ dir, items, edges: edges.filter((e) => !groupIds.has(e.a) && !groupIds.has(e.b)) });
-  if (!d) return { ok: false, message: "物が 1 つもありません（「四角 a: 字」の形で書いてください）" };
+  if (!d) {
+    /* 物は書かず「削除:」だけの書き直し（Naoki の物を消すだけ）は、空の図として受けて合わせるときに消す */
+    if (del.length && !items.length) return { ok: true, diagram: { v: 1, dir, items: [], edges: [], pos: {} }, warnings, del };
+    return { ok: false, message: "物が 1 つもありません（「四角 a: 字」の形で書いてください）" };
+  }
   if (items.length > MAX_ITEMS) warnings.push(`物は ${MAX_ITEMS} までです（残りは飛ばしました）`);
-  return { ok: true, diagram: d, warnings };
+  return { ok: true, diagram: d, warnings, del };
 }
 const unesc = (s: string) => s.replace(/\\n/g, "\n");
 const esc = (s: string) => s.replace(/\r?\n/g, "\\n");
@@ -178,6 +188,8 @@ const esc = (s: string) => s.replace(/\r?\n/g, "\\n");
 /** 形を図の書き方の文章にする（読む道具が返す。直してそのまま書き戻せる） */
 export function diagramToText(d: Diagram): string {
   const out: string[] = [`向き: ${d.dir === "LR" ? "右" : "下"}`];
+  const mine = d.items.filter((i) => i.by === "n").map((i) => i.id);
+  if (mine.length) out.unshift(`# Naoki が画面で足した物：${mine.join(", ")}（行を省いても消えません。消すときは「削除: id」）`);
   const opt = (x: { c?: DgColor; dash?: true }) => [x.c ? COLOR_NAME[x.c] : "", x.dash ? "点線" : ""].filter(Boolean);
   const line = (i: DgItem) => [KIND_NAME[i.k], i.id, ...opt(i), i.g ? `in:${i.g}` : "", i.w ? `幅:${i.w}` : ""].filter(Boolean).join(" ") + `: ${esc(i.t)}`;
   for (const g of d.items.filter((i) => i.k === "group")) out.push(line(g));
@@ -192,10 +204,38 @@ export function diagramToText(d: Diagram): string {
  *   ・Naoki が動かした場所（pos）は、新しい図にも同じ id があれば残す（keepPositions が false なら捨てる）
  *   ・Naoki が直した字（ed）は、Claude が前と同じ字（t0）を渡したときは Naoki の字を残す
  */
-export function mergeDiagram(prev: Diagram | undefined, next: Diagram, keepPositions = true): { diagram: Diagram; kept: string[]; overwritten: string[] } {
-  const kept: string[] = [], overwritten: string[] = [];
+export function mergeDiagram(prev: Diagram | undefined, next: Diagram, keepPositions = true, del: string[] = []): { diagram: Diagram; kept: string[]; overwritten: string[]; keptMine: string[]; deleted: string[] } {
+  const kept: string[] = [], overwritten: string[] = [], keptMine: string[] = [], deleted: string[] = [];
   const d: Diagram = JSON.parse(JSON.stringify(next));
-  if (!prev) return { diagram: d, kept, overwritten };
+  const gone = new Set(del);
+  const dropGone = () => {
+    if (!gone.size) return;
+    for (const i of d.items) if (gone.has(i.id)) deleted.push(i.id);
+    d.items = d.items.filter((i) => !gone.has(i.id));
+    for (const i of d.items) if (i.g && gone.has(i.g)) delete i.g;
+    d.edges = d.edges.filter((e) => !gone.has(e.a) && !gone.has(e.b));
+    for (const k of Object.keys(d.pos)) if (gone.has(k)) delete d.pos[k];
+  };
+  if (!prev) { dropGone(); return { diagram: d, kept, overwritten, keptMine, deleted }; }
+  /* Naoki が画面で足した物（by:"n"）：行が無くても消さない（「削除:」に書いた物だけ消す）。同じ id の行があれば印を引き継ぐ */
+  const nextIds = new Set(d.items.map((i) => i.id));
+  for (const o of prev.items) {
+    if (o.by !== "n") continue;
+    const same = d.items.find((i) => i.id === o.id);
+    if (same) { same.by = "n"; continue; }
+    if (gone.has(o.id)) { deleted.push(o.id); continue; }
+    const c: DgItem = JSON.parse(JSON.stringify(o));
+    if (c.g && !d.items.some((i) => i.id === c.g && i.k === "group")) delete c.g;
+    d.items.push(c); nextIds.add(c.id); keptMine.push(o.id);
+    if (prev.pos && prev.pos[o.id]) d.pos[o.id] = prev.pos[o.id];
+  }
+  /* 残した Naoki の物につながっていた矢印も残す（相手が今の図にあるときだけ） */
+  if (keptMine.length) {
+    const km = new Set(keptMine), have = new Set(d.edges.map((e) => e.id));
+    const ok = (end: string) => !!nodeRef(end) || nextIds.has(end);
+    for (const e of prev.edges) if ((km.has(e.a) || km.has(e.b)) && !have.has(e.id) && ok(e.a) && ok(e.b)) d.edges.push(JSON.parse(JSON.stringify(e)));
+  }
+  dropGone();
   const pi = new Map(prev.items.map((i) => [i.id, i])); const pe = new Map(prev.edges.map((e) => [e.id, e]));
   for (const i of d.items) {
     const o = pi.get(i.id); if (!o || !o.ed) continue;
@@ -207,7 +247,7 @@ export function mergeDiagram(prev: Diagram | undefined, next: Diagram, keepPosit
     if ((e.t ?? "") === (o.t0 ?? "") || (e.t ?? "") === (o.t ?? "")) { if (o.t) e.t = o.t; else delete e.t; e.ed = true; e.t0 = o.t0 ?? ""; kept.push(e.id); } else overwritten.push(e.id);
   }
   if (keepPositions) { const ids = new Set(d.items.map((i) => i.id)); for (const k of Object.keys(prev.pos || {})) if (ids.has(k)) d.pos[k] = prev.pos[k]; }
-  return { diagram: d, kept, overwritten };
+  return { diagram: d, kept, overwritten, keptMine, deleted };
 }
 
 /** 枝につなぐ矢印のうち、マップに無い枝を指すものを外す（書くときに確かめる）。外した矢印の知らせを返す */
