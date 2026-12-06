@@ -145,3 +145,21 @@ test("手書きは形に残り、行で幅と矢印を変えられ、作れは�
   const q = parseDiagram("四角 a: A"); assert.ok(q.ok); if (!q.ok) return;
   assert.ok(mergeDiagram(prev, q.diagram, true, q.del).diagram.items.some((i) => i.id === "ink1"), "省いても残る（Naoki の物）");
 });
+
+/* 2026-12-06 便 3C：Naoki が画面で引いた矢印（by:"n"）は、行を省いても両端があれば残り、「削除: a -> b」で消える */
+test("Naoki の矢印は残り、削除: a -> b で消える", () => {
+  const prev = normDiagram({ items: [{ id: "a", k: "rect", t: "A" }, { id: "b", k: "rect", t: "B" }, { id: "c", k: "rect", t: "C" }], edges: [{ id: "e1", a: "a", b: "b" }, { id: "e2", a: "b", b: "c", by: "n", t: "なぜ" }] })!;
+  assert.equal(prev.edges.find((e) => e.id === "e2")!.by, "n");
+  assert.ok(diagramToText(prev).includes("Naoki が画面で引いた矢印：b -> c"));
+  const p = parseDiagram("四角 a: A\n四角 b: B\n四角 c: C\na -> b"); assert.ok(p.ok); if (!p.ok) return;
+  const m = mergeDiagram(prev, p.diagram, true, p.del);
+  assert.ok(m.diagram.edges.some((e) => e.a === "b" && e.b === "c" && e.by === "n" && e.t === "なぜ"));
+  const p2 = parseDiagram("四角 a: A\n四角 b: B\na -> b"); assert.ok(p2.ok); if (!p2.ok) return;
+  assert.ok(!mergeDiagram(prev, p2.diagram, true, p2.del).diagram.edges.some((e) => e.b === "c"), "相手が無くなれば残さない");
+  const p3 = parseDiagram("四角 a: A\n四角 b: B\n四角 c: C\na -> b\n削除: b -> c"); assert.ok(p3.ok); if (!p3.ok) return;
+  const m3 = mergeDiagram(prev, p3.diagram, true, p3.del);
+  assert.ok(!m3.diagram.edges.some((e) => e.b === "c")); assert.ok(m3.deleted.includes("b->c"));
+  const p4 = parseDiagram("四角 a: A\n四角 b: B\n四角 c: C\nb -> c 赤"); assert.ok(p4.ok); if (!p4.ok) return;
+  const e4 = mergeDiagram(prev, p4.diagram, true, p4.del).diagram.edges.find((e) => e.b === "c")!;
+  assert.equal(e4.by, "n"); assert.equal(e4.c, "red");
+});

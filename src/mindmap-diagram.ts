@@ -9,6 +9,7 @@
  *   g：入っている囲みの id（囲みの入れ子は無し）
  *   pos：Naoki が画面で動かした場所（左上）。無い物は画面が自動で並べる
  *   ed / t0：Naoki が画面で字を直した印と、直す前に Claude が書いていた字
+ *   矢印の by:"n" ＝ Naoki が画面で引いた矢印（2026-12-06 便 3C）。行を省いても両端があれば残す。消すのは「削除: a -> b」
  *   k:"ink" ＝ 手書き（2026-12-06 便 3B）。img:{ path, w, h }（地は透明の画像）・w は図の上での幅 60〜900。画面でしか作れない（Claude は動かす・つなぐ・幅・囲みだけ）
  *   by："n" ＝ Naoki が画面で足した物（2026-12-06 便 3A）。Claude が書き直すときに行を省いても消さない。消すのは「削除: id」と書いたときだけ
  *   矢印の a / b：物の id か、マップの枝を指す「n:枝の id」（2026-12-04 便 2・マップと図の共存。枝どうしは持たない＝マップの線がある）
@@ -26,7 +27,7 @@ export type DgKind = (typeof DG_KINDS)[number];
 export type DgColor = (typeof DG_COLORS)[number];
 export type DgImg = { path: string; w: number; h: number };
 export type DgItem = { id: string; k: DgKind; t: string; c?: DgColor; dash?: true; g?: string; w?: number; ed?: true; t0?: string; by?: "n"; img?: DgImg };
-export type DgEdge = { id: string; a: string; b: string; t?: string; c?: DgColor; dash?: true; ed?: true; t0?: string };
+export type DgEdge = { id: string; a: string; b: string; t?: string; c?: DgColor; dash?: true; ed?: true; t0?: string; by?: "n" };
 export type Diagram = { v: 1; dir: "TB" | "LR"; items: DgItem[]; edges: DgEdge[]; pos: Record<string, [number, number]> };
 
 const IDR = /^[\w-]{1,40}$/;
@@ -69,6 +70,7 @@ export function normDiagram(d: any): Diagram | undefined {
     if ((DG_COLORS as readonly string[]).includes(e.c)) o.c = e.c;
     if (e.dash === true) o.dash = true;
     if (e.ed === true) { o.ed = true; o.t0 = str(e.t0, 200); }
+    if (e.by === "n") o.by = "n";
     eseen.add(id); edges.push(o);
   }
   const pos: Record<string, [number, number]> = {};
@@ -122,7 +124,7 @@ export const DIAGRAM_SYNTAX = [
   "矢印：「a -> b」、点線は「a --> b」。字は「a -> b: OK」、色は「a --> b 赤: 直す」。",
   "枝とつなぐ：矢印の端に「枝:枝の id」（mindmap__get_map の各行の末尾の {id}）を書くと、マップの枝と図の物を矢印でつなげる。例「枝:nab12cd34 -> s1: ここを図にした」。枝どうしの矢印は書かない（マップの線がある）。たたんで見えない枝への矢印は画面に出ない。",
   "手書き：Naoki が画面で書いた手書きは「手書き id [in:囲みid] [幅:300]: 手書き」の行で出る（画像は mindmap__get_diagram の 手書きの画像 の住所で開いて読める）。Claude は手書きを作れないが、行を残して幅・囲みを変え、矢印でつなげる（「a -> 手書きのid」）。",
-  "Naoki が画面で足した物（mindmap__get_diagram の Naokiが足した物）は、書き直すときに行を省いても消えない（場所も残る）。消すときは「削除: id」（いくつかは「削除: a, b」）と書く。",
+  "Naoki が画面で足した物（mindmap__get_diagram の Naokiが足した物）は、書き直すときに行を省いても消えない（場所も残る）。消すときは「削除: id」（いくつかは「削除: a, b」）と書く。Naoki が画面で引いた矢印（Naokiが引いた矢印）も、両端があれば行を省いても残る。消すときは「削除: a -> b」。",
   "# か // で始まる行は読まない。",
 ].join("\n");
 
@@ -149,7 +151,12 @@ export function parseDiagram(src: string): ParseResult {
     if (dm) { const v = dm[1].trim(); dir = /^(右|横|LR|right)/i.test(v) ? "LR" : "TB"; return; }
     // 削除：id[, id]（Naoki が足した物を消すとき）
     const xm = line.match(/^(?:削除|delete)\s*[:：]\s*(.+)$/i);
-    if (xm) { for (const x of xm[1].split(/[,、\s]+/).filter(Boolean)) { if (/^[\w-]{1,40}$/.test(x)) del.push(x); else warnings.push(`${no} 行目：「${x}」は id の形ではないので飛ばしました`); } return; }
+    if (xm) {
+      /* 矢印は「a -> b」で指す（Naoki が引いた矢印を消すとき） */
+      const body = xm[1].replace(/((?:枝[:：]|n:)?[\w-]{1,40})\s*(?:-->|->|→)\s*((?:枝[:：]|n:)?[\w-]{1,40})/g, (_m, a, b) => `${a.replace(/^(?:枝[:：]|n:)/, "n:")}->${b.replace(/^(?:枝[:：]|n:)/, "n:")}`);
+      for (const x of body.split(/[,、\s]+/).filter(Boolean)) { if (/^[\w-]{1,40}$/.test(x) || /^(?:n:)?[\w-]{1,40}->(?:n:)?[\w-]{1,40}$/.test(x)) del.push(x); else warnings.push(`${no} 行目：「${x}」は id の形ではないので飛ばしました`); }
+      return;
+    }
     // 矢印：a -> b [色]: 字
     const em = line.match(/^((?:枝[:：]|n:)?[\w-]{1,40})\s*(-->|->|→|⇢)\s*((?:枝[:：]|n:)?[\w-]{1,40})((?:\s+[^:：\s]+)*)\s*(?:[:：]\s*(.*))?$/);
     if (em) {
@@ -213,6 +220,9 @@ const esc = (s: string) => s.replace(/\r?\n/g, "\\n");
 export function diagramToText(d: Diagram): string {
   const out: string[] = [`向き: ${d.dir === "LR" ? "右" : "下"}`];
   const mine = d.items.filter((i) => i.by === "n").map((i) => i.id);
+  const endT0 = (x: string) => { const n = nodeRef(x); return n ? `枝:${n}` : x; };
+  const myE = d.edges.filter((e) => e.by === "n").map((e) => `${endT0(e.a)} -> ${endT0(e.b)}`);
+  if (myE.length) out.unshift(`# Naoki が画面で引いた矢印：${myE.join(", ")}（行を省いても消えません。消すときは「削除: a -> b」）`);
   if (mine.length) out.unshift(`# Naoki が画面で足した物：${mine.join(", ")}（行を省いても消えません。消すときは「削除: id」）`);
   const opt = (x: { c?: DgColor; dash?: true }) => [x.c ? COLOR_NAME[x.c] : "", x.dash ? "点線" : ""].filter(Boolean);
   const line = (i: DgItem) => i.k === "ink"
@@ -233,8 +243,11 @@ export function diagramToText(d: Diagram): string {
 export function mergeDiagram(prev: Diagram | undefined, next: Diagram, keepPositions = true, del: string[] = [], ink: { mods?: Record<string, InkMod>; edges?: any[] } = {}): { diagram: Diagram; kept: string[]; overwritten: string[]; keptMine: string[]; deleted: string[]; inkWarnings: string[] } {
   const kept: string[] = [], overwritten: string[] = [], keptMine: string[] = [], deleted: string[] = [], inkWarnings: string[] = [];
   const d: Diagram = JSON.parse(JSON.stringify(next));
-  const gone = new Set(del);
+  const goneE = new Set(del.filter((x) => x.includes("->")));
+  const gone = new Set(del.filter((x) => !x.includes("->")));
+  const ek = (e: { a: string; b: string }) => `${e.a}->${e.b}`;
   const dropGone = () => {
+    if (goneE.size) { for (const e of d.edges) if (goneE.has(ek(e))) deleted.push(ek(e)); d.edges = d.edges.filter((e) => !goneE.has(ek(e))); }
     if (!gone.size) return;
     for (const i of d.items) if (gone.has(i.id)) deleted.push(i.id);
     d.items = d.items.filter((i) => !gone.has(i.id));
@@ -260,6 +273,20 @@ export function mergeDiagram(prev: Diagram | undefined, next: Diagram, keepPosit
     const km = new Set(keptMine), have = new Set(d.edges.map((e) => e.id));
     const ok = (end: string) => !!nodeRef(end) || nextIds.has(end);
     for (const e of prev.edges) if ((km.has(e.a) || km.has(e.b)) && !have.has(e.id) && ok(e.a) && ok(e.b)) d.edges.push(JSON.parse(JSON.stringify(e)));
+  }
+  /* Naoki が画面で引いた矢印（by:"n"）：同じ向きの矢印が新しい図にあれば印を引き継ぎ、無ければ両端があるときだけ残す */
+  {
+    const okEnd = (end: string) => !!nodeRef(end) || nextIds.has(end);
+    const used = new Set(d.edges.map((e) => e.id));
+    for (const o of prev.edges) {
+      if (o.by !== "n") continue;
+      const same = d.edges.find((e) => e.a === o.a && e.b === o.b);
+      if (same) { same.by = "n"; continue; }
+      if (goneE.has(ek(o))) { deleted.push(ek(o)); continue; }
+      if (!okEnd(o.a) || !okEnd(o.b)) continue;
+      const c: DgEdge = JSON.parse(JSON.stringify(o)); if (used.has(c.id)) c.id = edgeId(c.a, c.b, used);
+      used.add(c.id); d.edges.push(c); keptMine.push(ek(o));
+    }
   }
   /* 手書きの行：今ある手書きの幅・囲みを変える／手書きにつなぐ矢印を足す */
   for (const [id, m] of Object.entries(ink.mods || {})) {
